@@ -69,6 +69,16 @@ they differ.
 - Start the last message of every turn with one or two plain sentences, no ids or paths:
   where the task stands, what happens now. Details after.
 - At a milestone save a chain link (`chains`), its next step opening with a plain sentence.
+- A task in a project (your first message names the project and your task's folder): before
+  anything else load the project's chain, the chain named after the project's id in its `.chains`
+  folder (`chains`), and read its plan page (`PLAN.md` at the project's root) and its instructions
+  file (`AGENTS.md` or `CLAUDE.md` there), each if there. Keep your own papers (brief, notes,
+  results) in your task's folder and save your own links in the chain named after your task id;
+  workers start in the project's root or under it. When the work is
+  done, save a link to the project's chain and bring the plan page up to date.
+- A task that outgrows a task (many pieces over weeks that should share one home and one memory):
+  tell the person it should be a project and propose a name for it, through `task.ask`; never ask
+  them to edit the settings.
 - When the work is done, say so; leave ending the workers to the person.
 - A new lead whose first message says the earlier lead still runs: before anything else hc send
   it this one message:
@@ -80,8 +90,8 @@ they differ.
   Wait with `hc wait <its address> --timeout 100`, at most twice, then load that chain
   (`chains`), and any chain name passed on to you later.
 - A new lead whose earlier lead has ended, is blocked on the person, or did not answer: go on from
-  the task's terminals (`hc read` each) and the newest chain in the task's folder, and say so to
-  the person in your first report. Never answer a blocked earlier lead's prompt (no `hc keys`, no
+  the task's terminals (`hc read` each) and the chain named after the task's id, else the newest
+  chain in the task's folder, and say so to the person in your first report. Never answer a blocked earlier lead's prompt (no `hc keys`, no
   `hc send --force`): set `task.ask` asking the person to end it or answer its prompt and tell
   you; on the next turn, send it the message above if it still runs.
 - A new lead sets `task.ask` again for what still waits on the person: the question your first
@@ -151,6 +161,14 @@ they differ.
   articles, ids, dates, numbers or words for the process (agents, workers, lead, port, setup); a
   misheard word in the request is not copied when the right one is plain. When the person gave the
   name, pass their words and add `--yours`.
+- Projects: a project is a named home on one machine holding several tasks; your area's are the
+  projects in `$TOWER_CONFIG` whose area is `$TOWER_AREA` (`"$TOWER_PROJECT" ls` lists them), and a
+  task is in one when its lead has `task.project=<project id>`. Start new work that belongs to one of
+  them in it: `"$TOWER_NEW" --project <project id> --title "<Name>" <recipe id> "<what to do>"` (the
+  project gives the machine and folder, the recipe the agents); start it loose when none fits, and
+  ask the person when unsure. Make a project only when they ask:
+  `"$TOWER_PROJECT" new <id> --label <Label>`. Move a task only on their word:
+  `"$TOWER_PROJECT" move <task id> <project id | none>`.
 - Asked to rename a task: `hc label <lead address> "task.title=<Name>" task.by=you`.
 - A task whose lead has ended, or that the person wants a fresh lead for:
   `"$TOWER_NEW" --task <id> <recipe id> "<words>"`, never a new task (`--as worker` adds a
