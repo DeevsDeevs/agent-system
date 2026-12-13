@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Chains: markdown handoff links under .chains/<chain>/<timestamp>-<slug>.md.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,18 +38,20 @@ function name(value, kind) {
   return value;
 }
 
-// The nearest .chains from the cwd up to the git root; outside git, up to just below ~ (~ itself
-// only from ~), so a ~/.chains is never some other folder's. None: the git root's, else the cwd's.
+// The nearest .chains from the cwd up to just below ~ (~ itself only from ~), so a ~/.chains is
+// never some other folder's; a repo inside a project folder uses the project's. None: the nearest
+// git root's, else the cwd's.
 function root() {
   const cwd = process.cwd();
-  let home = homedir();
+  let home = homedir(), git = null;
   try { home = realpathSync(home); } catch {}
   for (let dir = cwd; ; dir = dirname(dir)) {
     if (dir === home && cwd !== home) break;
-    if (existsSync(join(dir, ".chains")) || existsSync(join(dir, ".git"))) return join(dir, ".chains");
+    if (existsSync(join(dir, ".chains"))) return join(dir, ".chains");
+    if (!git && existsSync(join(dir, ".git"))) git = dir;
     if (dir === home || dirname(dir) === dir) break;
   }
-  return join(cwd, ".chains");
+  return join(git ?? cwd, ".chains");
 }
 
 function meta(text) {
@@ -80,11 +82,14 @@ function linkInfo(chain, file) {
   };
 }
 
-// Newest first.
+// Newest first by created, not by file name: names are the writer's local time, which differs
+// between machines. Same created: by name, as before.
+const cmp = (x, y) => (x > y) - (x < y);
+const newer = (a, b) => cmp(b.created ?? "", a.created ?? "") || cmp(b.file, a.file);
 function links(chain, branch) {
   const dir = join(root(), chain);
   if (!existsSync(dir)) return [];
-  const all = readdirSync(dir).filter((f) => LINK.test(f)).sort().reverse().map((f) => linkInfo(chain, f));
+  const all = readdirSync(dir).filter((f) => LINK.test(f)).map((f) => linkInfo(chain, f)).sort(newer);
   return branch ? all.filter((l) => l.branch === branch) : all;
 }
 
@@ -124,14 +129,22 @@ function save(chain, opt) {
   if (opt.next?.trim()) head.push(`nextStep: ${JSON.stringify(opt.next.trim().slice(0, 1000))}`);
   head.push(`created: ${JSON.stringify(new Date().toISOString())}`, "---", "");
   mkdirSync(join(root(), chain), { recursive: true });
-  for (let n = 1; n <= 10; n++) {
-    const file = `${timestamp()}-${slug}${n > 1 ? `-${n}` : ""}.md`;
-    try {
-      writeFileSync(join(root(), chain, file), `${head.join("\n")}\n${opt.title && !text.startsWith("#") ? `# ${title}\n\n` : ""}${text}\n`, { flag: "wx" });
-      return linkInfo(chain, file);
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
+  // Written under a dot name readers skip, then linked to its real name: never seen half-written,
+  // and a name already taken is never overwritten.
+  const tmp = join(root(), chain, `.${process.pid}-${Date.now()}.tmp`);
+  writeFileSync(tmp, `${head.join("\n")}\n${opt.title && !text.startsWith("#") ? `# ${title}\n\n` : ""}${text}\n`, { flag: "wx" });
+  try {
+    for (let n = 1; n <= 10; n++) {
+      const file = `${timestamp()}-${slug}${n > 1 ? `-${n}` : ""}.md`;
+      try {
+        linkSync(tmp, join(root(), chain, file));
+        return linkInfo(chain, file);
+      } catch (e) {
+        if (e.code !== "EEXIST") throw e;
+      }
     }
+  } finally {
+    unlinkSync(tmp);
   }
   fail("could not pick a free file name");
 }
@@ -269,7 +282,7 @@ switch (cmd) {
       const all = chains().map((c) => {
         const ls = links(c);
         return { chain: c, count: ls.length, branches: [...new Set(ls.map((l) => l.branch))], latest: ls[0] ? strip(ls[0]) : null };
-      }).filter((i) => i.count).sort((a, b) => b.latest.file.localeCompare(a.latest.file));
+      }).filter((i) => i.count).sort((a, b) => newer(a.latest, b.latest));
       const items = all.slice(0, Math.max(1, Number(opt.max) || Infinity));
       const C = fileURLToPath(import.meta.url), cut = (t) => (t.length > 120 ? `${t.slice(0, 119)}…` : t);
       const item = (i) => `- ${i.chain}  ${i.count} links  [${i.branches.join(", ")}]${i.latest ? `  latest: ${cut(i.latest.title)}${age(i.latest)}${i.latest.nextStep ? `  → next: ${cut(i.latest.nextStep)}` : ""}` : ""}`;

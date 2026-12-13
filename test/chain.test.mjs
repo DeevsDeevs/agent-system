@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -46,12 +47,12 @@ test("save, load, fork and context keep the .chains format", () => {
   assert.throws(() => run(repo, ["save", "../x"], "x"), /invalid chain name/);
 });
 
-test("the root stops at the git root, and outside git below ~; list is the startup digest", () => {
+test("the root is the nearest .chains below ~, else the git root's; list is the startup digest", () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "chains-home-")));
   const env = { ...process.env, HOME: home };
   const chain = (cwd, args, input) => execFileSync("node", [CHAIN, ...args], { cwd, env, input, encoding: "utf8" });
   const at = (...parts) => join(home, ...parts);
-  for (const dir of ["notes/deep", "ws/repo/.git", "ws/repo/src"]) mkdirSync(at(dir), { recursive: true });
+  for (const dir of ["notes/deep", "ws/repo/.git", "ws/repo/src", "plain/.git", "plain/src"]) mkdirSync(at(dir), { recursive: true });
 
   chain(home, ["save", "home-notes"], "# Home\n");
   assert.equal(chain(home, ["root"]).trim(), at(".chains"), "~ uses its own .chains");
@@ -62,11 +63,13 @@ test("the root stops at the git root, and outside git below ~; list is the start
 
   chain(at("ws"), ["save", "workspace"], "# Workspace\n");
   const repo = at("ws/repo");
-  assert.equal(chain(at("ws/repo/src"), ["root"]).trim(), join(repo, ".chains"), "git root is the boundary");
+  assert.equal(chain(at("ws/repo/src"), ["root"]).trim(), at("ws/.chains"), "a repo inside a folder with .chains uses that one");
+  assert.equal(chain(at("plain/src"), ["root"]).trim(), at("plain/.chains"), "a repo with none above starts its own at its root");
   mkdirSync(join(repo, ".chains/old"), { recursive: true });
   writeFileSync(join(repo, ".chains/old/2020-01-01-000000000-old.md"), '---\nchain: "old"\nbranch: "main"\nnextStep: "check the cache"\ncreated: "2020-01-01T00:00:00.000Z"\n---\n\n# Old idea\n');
   chain(repo, ["save", "work", "--next", "ship it"], "# Fresh\n");
   mkdirSync(join(repo, ".chains/empty"));
+  assert.equal(chain(at("ws/repo/src"), ["root"]).trim(), join(repo, ".chains"), "a repo's own .chains is nearer");
   assert.match(chain(at("ws/repo/src"), ["list", "--max", "5"]), new RegExp(`^Chains \\(saved work context\\) in ${join(repo, ".chains")}, newest first:\n- work  1 links  \\[main\\]  latest: Fresh \\(0d\\)  → next: ship it\n- old  1 links  \\[main\\]  latest: Old idea \\(\\d+d, stale\\)  → next: check the cache\nBefore continuing one of these: node .*chain\\.mjs context <chain>\n$`));
   assert.match(chain(repo, ["list", "--max", "1"]), /newest first \(1 of 2\):\n- work .*\nBefore continuing/);
   assert.deepEqual(JSON.parse(chain(repo, ["list", "--json"])).map((c) => c.chain), ["work", "old"]);
@@ -108,4 +111,38 @@ test("remind: once per session, only after --after minutes with no link saved", 
   assert.equal(agy({ conversationId: "a3", terminationReason: "USER_CANCELED" }), "", "no reminder after a cancel");
   assert.match(agy({ conversationId: "a3", terminationReason: "NO_TOOL_CALL" }), /continue/);
   assert.equal(chain(["remind"]), "");
+});
+
+test("links are ordered by created, not by the writer's local time in their names", () => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "chains-tz-")));
+  mkdirSync(join(repo, ".git"));
+  const save = (tz, input) => JSON.parse(execFileSync("node", [CHAIN, "save", "w", "--json"], { cwd: repo, input, env: { ...process.env, TZ: tz }, encoding: "utf8" }));
+  const east = save("Asia/Tokyo", "# East\n");
+  const west = save("America/Los_Angeles", "# West\n");
+  assert.ok(west.file < east.file, "the newer link's name sorts first");
+  assert.equal(json(repo, ["load", "w"]).file, west.file);
+  assert.equal(save("Asia/Tokyo", "# East again\n").parent, west.file);
+  assert.deepEqual(json(repo, ["list", "w"]).map((l) => l.title), ["East again", "West", "East"]);
+
+  mkdirSync(join(repo, ".chains/old"));
+  const old = ["2026-01-02-090000000-b.md", "2026-01-01-230000000-a.md", "2025-12-31-235959999-z.md"];
+  for (const f of old) writeFileSync(join(repo, ".chains/old", f), "# x\n");
+  assert.deepEqual(json(repo, ["list", "old"]).map((l) => l.file), old, "links without created keep their name order");
+});
+
+test("a link appears only when written whole", async () => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "chains-big-")));
+  const dir = join(repo, ".chains/big");
+  mkdirSync(join(repo, ".git"));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(repo, "body"), "x".repeat(30_000_000));
+  const child = spawn("node", [CHAIN, "save", "big"], { cwd: repo, stdio: [openSync(join(repo, "body")), "ignore", "inherit"] });
+  let seen;
+  for (const until = Date.now() + 30_000; !seen && Date.now() < until; ) {
+    const file = readdirSync(dir).find((f) => f.endsWith(".md"));
+    if (file) seen = { file, size: statSync(join(dir, file)).size };
+  }
+  if (child.exitCode === null) await once(child, "exit");
+  assert.equal(seen.size, statSync(join(dir, seen.file)).size, "first seen at its full size");
+  assert.deepEqual(readdirSync(dir), [seen.file], "no temp file left");
 });

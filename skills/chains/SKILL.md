@@ -22,8 +22,8 @@ node $C save <chain> --next "…" < link.md     # parent = the branch's newest l
 node $C fork <chain> <branch>        # prints the parent for the branch's first save
 ```
 
-`.chains` is found by walking up from the current folder, no further than the git root (outside
-git, no further than just below `~`); a new one goes at the git root, else in the current folder.
+`.chains` is the nearest one up from the current folder, no further than just below `~` (so a repo
+inside a project folder uses the project's); a new one goes at the git root, else in the current folder.
 `--json` on any command gives JSON. Chain and branch names: letters, digits, `.`, `_`, `-`.
 A `[chains reminder]` comes from the end-of-turn hooks (`node $C remind`), once a session has worked
 30 minutes with no link: save one if the work is worth keeping, otherwise just finish.
@@ -93,4 +93,5 @@ created: "<ISO time>"
 ---
 ```
 
-Load = read the newest file; search = `rg` in `.chains`.
+Newest = latest `created` (names are local time, which differs between machines); search = `rg`
+in `.chains`.
