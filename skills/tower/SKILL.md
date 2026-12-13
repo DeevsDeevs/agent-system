@@ -37,7 +37,9 @@ they differ.
 
   Never rename or move the task's folder.
 - Start each worker with `"$TOWER_WORKER"`, quoted, as the agent command (it is an executable
-  that runs the workers' agent; else the agent command your first message or your labels name),
+  that runs the workers' agent, on your machine only: on another machine, the agent command it runs,
+  spelled out, `cat "$TOWER_WORKER"` shows it; else the agent command your first message or your
+  labels name),
   brief on the run line (hc tracks it):
 
   ```sh
@@ -46,7 +48,8 @@ they differ.
 
   `<role>`: short, lowercase, unique in the task, and says what the worker works on (`snow-gear`,
   `api-review`), not a step or a counter (`port`, `r7`). `<dir>`: the task's own folder or one under
-  it, never a shared one such as /tmp or a home folder. Address a remote worker as
+  it (in a project: the project's folder or one under it), never a shared one such as /tmp or a home
+  folder. Address a remote worker as
   `<machine>/<id>-<role>`, never the bare name.
 - Before starting a new worker, reuse an idle worker of the task when its context fits the new work: hc send it the brief. Start a fresh one when it does not, or when the work needs eyes that have not seen it (a cold look).
 - A worker that will start workers of its own (a sub-lead) is started the same way, with
@@ -76,8 +79,13 @@ they differ.
   link saved to the project's chain makes it). Keep your own papers (brief, notes, results) in your
   task's folder and save your own links in the chain named after your task id, the first right
   after those reads unless you are a new lead taking over: the task and what you were asked, in a
-  line or two. Workers start in the project's root or under it. When the work is done, save a link
-  to the project's chain and bring the plan page up to date.
+  line or two. Workers start in the project's root or under it; on another machine in the project's
+  folder there, with the agent command your first message names for it, an agy command's trusted
+  folder (trustedWorkspaces) set to your --cwd (the workers' command in your environment runs only on
+  your own machine). When your first message says the project's memory is
+  on another machine, read it and save links to the project's chain there only, with the lines it
+  gives. When the work is done, save a link to the project's chain and bring the plan page up to
+  date.
 - A task that outgrows a task (many pieces over weeks that should share one home and one memory):
   tell the person it should be a project and propose a name for it, through `task.ask`; never ask
   them to edit the settings.
@@ -164,11 +172,12 @@ they differ.
   articles, ids, dates, numbers or words for the process (agents, workers, lead, port, setup); a
   misheard word in the request is not copied when the right one is plain. When the person gave the
   name, pass their words and add `--yours`.
-- Projects: a project is a named home on one machine holding several tasks; your area's are the
+- Projects: a project is a named home holding several tasks, on any machines; your area's are the
   projects in `$TOWER_CONFIG` whose area is `$TOWER_AREA` (`"$TOWER_PROJECT" ls` lists them), and a
   task is in one when its lead has `task.project=<project id>`. Start new work that belongs to one of
   them in it: `"$TOWER_NEW" --project <project id> --title "<Name>" <recipe id> "<what to do>"` (the
-  project gives the machine and folder, the recipe the agents); start it loose when none fits, and
+  recipe gives the machine and the agents, the project its folder there; use a recipe on the
+  project's home or on this computer); start it loose when none fits, and
   ask the person when unsure. Make a project only when they ask:
   `"$TOWER_PROJECT" new <id> --label <Label>`. Move a task only on their word:
   `"$TOWER_PROJECT" move <task id> <project id | none>`.
