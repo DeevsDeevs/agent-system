@@ -54,6 +54,8 @@ in full each time: zsh runs no command held in a variable.
   (not when you take over). Your papers go in your task's folder.
 - Workers start in the project's folder or under it; on another machine with `--on` and the
   project's folder there as `--cwd`, as your first message names it.
+- One task per repo at a time: before workers edit a git working copy another task works in, ask
+  the person with `tower ask`.
 - When the work is done, save a link to the project's chain and bring `PLAN.md` up to date.
 
 ### A new lead
