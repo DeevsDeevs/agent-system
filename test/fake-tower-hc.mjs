@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// A stand-in for `hc` in the tower command's tests. $FAKE holds the world as files:
+// terms.json: [{address, state, status, name, parent, cwd, labels}] (status as hc get shows it:
+// {app, state, msg} or null); wait-<address>.json: what `hc wait <address>` prints (default: stopped;
+// an array: one per call, the last repeated; "sleep": never answers);
+// calls.log: every call, one JSON line each. A missing terms.json is a core that is down.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const dir = process.env.FAKE;
+const argv = process.argv.slice(2);
+appendFileSync(join(dir, "calls.log"), `${JSON.stringify(argv)}\n`);
+const file = join(dir, "terms.json");
+if (!existsSync(file)) {
+  process.stderr.write("core down\n");
+  process.exit(1);
+}
+const terms = JSON.parse(readFileSync(file, "utf8"));
+const out = (v) => process.stdout.write(`${JSON.stringify(v)}\n`);
+const flags = (name) => argv.flatMap((a, i) => (a === name ? [argv[i + 1]] : []));
+const [cmd] = argv;
+
+if (cmd === "get") {
+  const t = terms.find((x) => x.address === argv[1]);
+  if (!t) {
+    process.stderr.write(`no terminal "${argv[1]}"\n`);
+    process.exit(4);
+  }
+  // statuses: one status per get of it, the last repeated (a worker that changes while looked at).
+  if (t.statuses) {
+    const seen = readFileSync(join(dir, "calls.log"), "utf8").split("\n").filter((l) => l === JSON.stringify(argv)).length;
+    t.status = t.statuses[Math.min(seen, t.statuses.length) - 1];
+  }
+  out(t);
+} else if (cmd === "ls") {
+  const want = flags("--label").map((l) => l.split("="));
+  const all = argv.includes("--all");
+  const live = terms.filter((t) => (all || t.state === "live") && want.every(([k, v]) => (t.labels ?? {})[k] === v));
+  // hc ls carries no labels, and its status is a word.
+  out({ terminals: live.map((t) => ({ address: t.address, name: t.name, state: t.state, status: t.status?.state ?? null, turn: t.turn ?? 0 })) });
+} else if (cmd === "wait") {
+  const w = join(dir, `wait-${argv[1].replace("/", "_")}.json`);
+  const said = existsSync(w) ? JSON.parse(readFileSync(w, "utf8")) : { ended: true, reason: "status", status: "done", terminal: argv[1] };
+  const seen = readFileSync(join(dir, "calls.log"), "utf8").split("\n").filter((l) => l.startsWith(`["wait","${argv[1]}"`)).length;
+  const one = Array.isArray(said) ? said[Math.min(seen, said.length) - 1] : said;
+  if (one === "sleep") {
+    // A wait that never answers: its pid, so a test can see it ended with the command.
+    writeFileSync(join(dir, `pid-${process.pid}`), "");
+    setInterval(() => {}, 1000);
+  } else out(one);
+} else if (cmd === "run") {
+  const on = flags("--on")[0];
+  out({ address: on ? `${on}/t50` : "t50", name: flags("--name")[0], state: "live" });
+} else if (cmd === "label" || cmd === "send") out({ ok: true });
+else if (cmd === "read") process.stdout.write(`screen of ${argv[1]}\n`);
+else process.exit(64);
