@@ -1,0 +1,11 @@
+{
+  "title": "The badge counts unread threads, not unread messages",
+  "kind": "Question",
+  "lead": "One thread with five new messages adds one to the badge.",
+  "case": "an inbox with 2 threads, 5 and 1 new messages",
+  "flow": [
+    { "event": "Six messages arrive", "gives": "6 messages" },
+    { "owner": "Inbox store", "does": "Groups them by thread", "gives": "2 threads" },
+    { "result": "Badge shows 2" }
+  ]
+}

@@ -1,31 +1,143 @@
 # agent-system
 
-Skills I use in every coding agent: Claude Code, Codex, pi and Antigravity, on every machine.
+Seven shared skills for Claude Code, Codex, pi and Antigravity CLI.
 
 | Skill | What it does |
 |---|---|
-| [chains](skills/chains) | Markdown handoffs in `.chains/` that survive sessions, compaction and agent switches. Ships `chain.mjs` (Node, no dependencies). |
-| [hc](skills/hc) | Run servers, builds and other agents through [herdr-core](https://herdr.dev), and reach other machines. |
-| [hc-flow](skills/hc-flow) | Multi-agent work as real pi, Claude Code, Codex and Antigravity sessions in hc terminals: by hand, or scripted with `flow.mjs` (`agent`/`parallel`/`pipeline`, Node, no dependencies). |
-| [tower](skills/tower) | Rules for the Eye, task leads and workers of Tower, a [Herdr](https://herdr.dev) mod that shows agents' work as tasks. Ships `tower.mjs` (Node, no dependencies): ask, title, spawn, wait, report, handover, tasks. |
-| [diagnose](skills/diagnose) | A debugging loop: reproduce, hypothesize, probe, fix with a regression check. |
-| [codebase-orientation](skills/codebase-orientation) | Map an unfamiliar code area just enough to act safely. |
-| [validation-review](skills/validation-review) | A bounded test-and-review pass with a ship verdict. |
-| [concept-diagrams](skills/concept-diagrams) | Architecture, flow and state diagrams grounded in the code. |
-| [datadog-pup](skills/datadog-pup) | Read Datadog safely with the `pup` CLI. |
+| [chains](skills/chains/SKILL.md) | Save decisions, evidence and next steps in `.chains/` across sessions. |
+| [hc](skills/hc/SKILL.md) | Run persistent or remote jobs, parallel shell commands or one agent in [herdr-core](https://herdr.dev). |
+| [hc-flow](skills/hc-flow/SKILL.md) | Coordinate several agents outside Tower. Use manual delivery with guarded sends by default. |
+| [tower](skills/tower/SKILL.md) | Follow an assigned Eye, lead or worker role in Herdr’s Tower mod. |
+| [diagnose](skills/diagnose/SKILL.md) | Trace a failure, slowdown or regression from evidence. Reproduce or fix it when authorized. |
+| [explain](skills/explain/SKILL.md) | Map unfamiliar code or walk through one case with a diagram or offline page. |
+| [validation-review](skills/validation-review/SKILL.md) | Explain a change, challenge the design, verify findings and draft comments. Recheck fixes or assess release readiness on request. |
+
+**Legacy [`flow.mjs`](skills/hc-flow/flow.md).** A late permission prompt can appear
+between the runner’s readiness check and its unguarded send. Cleanup after a failed
+send or timeout can terminate a worker still waiting for a decision.
 
 ## Install
 
+For a pilot, copy complete folders from this checkout into a project skill root.
+For the published version, keep only the agents you use below. Scripts need
+Node.js and no extra npm packages.
+
 ```sh
-npx skills add DeevsDeevs/agent-system -g -a claude-code -a codex -a pi -a antigravity-cli
-npx skills update -g
+npx skills add DeevsDeevs/agent-system -g \
+  --agent claude-code codex pi antigravity-cli \
+  --skill chains hc hc-flow tower diagnose explain validation-review
 ```
 
-Claude Code reads `~/.claude/skills`, Codex and pi read `~/.agents/skills`, Antigravity
-reads `~/.gemini/config/skills`.
+**Reviews.** Use `--skill validation-review explain`. Focused answers stay inline.
+When a substantial feature needs a diagram and delegation is authorized, review
+the change while a worker builds one private walkthrough. Share the revision,
+starting values and event order. Surface a verified blocker early when allowed.
+[Tower leads](skills/tower/lead.md#feature-reviews) can use `tower review` for one
+shared example on pinned local commits. Optional [project defaults](skills/tower/lead.md#review-defaults)
+select the diagram worker and offline preview. Workers can use `tower finding` with
+a verified local lead. Keep the final design check, decision and drafts together,
+with one link to the checked page.
+Without delegation, one reviewer handles both. If files are off limits or a page
+is unavailable, draw a labelled inline flow. Comment style follows project guidance
+or the optional private, untracked `~/.config/agent-system/review-style.md`.
 
-The old plugins (dev-experts, venue-expert, mft-research-experts and the rest) are on the
-[`legacy`](https://github.com/DeevsDeevs/agent-system/tree/legacy) branch.
+**Check references.** For saved reviews or review specs, use actual paths with
+`node skills/validation-review/check.mjs ../project ../answer.md ../spec.json`.
+Each input needs a verified line. It checks project-relative file and line ranges
+and simple local Markdown links. Verify revision prefixes, older code, other formats
+and the substance of each claim by hand. Keep accurate citations on parser warnings.
+
+**Portable pages.** [`visual.mjs`](skills/explain/visual.md) takes JSON. Try the
+[small example](skills/explain/example.json) or this [review example](skills/explain/example-review.json)
+with state changes and sources. Choose a new output path.
+
+```sh
+node skills/explain/visual.mjs ../review.html < skills/explain/example-review.json
+```
+
+For custom layouts, [`page.mjs`](skills/explain/page.md) wraps markup you wrote and
+reviewed. Preview only trusted, self-authored pages. `preview.mjs` supplies a fresh
+profile. The host must block network access and provide sandboxed Chromium at
+`$CHROME_BIN`. Otherwise report the preview as unchecked. A preview captures the
+phone, desktop and PDF in parallel with a geometry check. Inspect the final
+images and print pages for legibility, overlap and correctness.
+
+**Tower uses fixed global helper paths** even with a project install. The client
+selects the guides separately.
+
+- On each participating machine, `~/.agents/skills/tower/` needs `SKILL.md`, `lead.md`, `eye.md` and `tower.mjs`.
+- Leads need `chains`. On the project’s home machine, `~/.agents/skills/chains/` needs `SKILL.md`, `details.md` and `chain.mjs`.
+
+One client is enough. Codex and pi each use these paths with `-g`. If your client installs
+elsewhere, link or copy the full folders to these paths and keep them current.
+
+**Optional [datadog-pup](skills/datadog-pup/SKILL.md).** Draft queries offline.
+Live Datadog access through `pup` needs authorization.
+
+```sh
+npx skills add DeevsDeevs/agent-system -g \
+  --agent claude-code codex pi antigravity-cli --skill datadog-pup
+```
+
+### Check copies before a pilot
+
+From this checkout, compare the roots you use. Omit unused paths in this example.
+
+```sh
+node check-skills.mjs ../project/.claude/skills ~/.claude/skills ~/.agents/skills
+```
+
+The [read-only checker](check-skills.mjs) numbers roots in argument order,
+distinguishes folder aliases from separate copies and compares known files byte
+for byte. Link whole folders. See `--help` for file link limits and exit codes.
+
+Subsets pass. For Tower, look for `tower` under `match` in the global root on
+each machine and `chains` on the project home. To verify selection, try an ordinary
+request in a fresh session and check which `SKILL.md` the client read, if shown.
+
+### Migrating an existing install
+
+`explain` replaces `codebase-orientation` and `concept-diagrams`. `npx skills update -g`
+checks tracked skills across all global sources. It may offer to remove old names
+interactively. It won’t add `explain`.
+
+1. Check sources and agents with `npx skills list -g`. Save local edits and run the shared install.
+2. List again to confirm `explain`. Replace both old names in instructions and install scripts.
+3. Remove only the retired names from this repo for the same agents.
+
+```sh
+npx skills remove -g codebase-orientation concept-diagrams \
+  --agent claude-code codex pi antigravity-cli
+```
+
+For project installs, run `list`, `add` and `remove` from the project root without `-g`.
+Tower still needs the global paths above. Refresh whole folders including scripts,
+guides, templates and JSON examples. Check separate personal copies as well.
+
+Existing `datadog-pup` installs stay in place. Earlier plugins remain on the
+[`legacy` branch](https://github.com/DeevsDeevs/agent-system/tree/legacy).
+
+## Sources and adaptations
+
+These independently maintained skills draw on [Kit Langton’s collection](https://skills.kitlangton.com/).
+
+| Source | Practice here |
+|---|---|
+| [catch-up](https://skills.kitlangton.com/skills/catch-up/SKILL.md) | `chains` and `tower` lead with what changed and what’s pending. |
+| [decisions](https://skills.kitlangton.com/skills/decisions/SKILL.md) | `tower` recommends a choice and says what would change it. |
+| [first-principles](https://skills.kitlangton.com/skills/first-principles/SKILL.md) | `diagnose` locates the rule behind a reported limit. |
+| [pr-brief](https://skills.kitlangton.com/skills/pr-brief/SKILL.md) | `explain` checks commit scope and separates evidence from risk. |
+| [api-design](https://skills.kitlangton.com/skills/api-design/SKILL.md) | `validation-review` traces callers and tries to disprove each finding. |
+| [simplify](https://skills.kitlangton.com/skills/simplify/SKILL.md) | `validation-review` skips churn and favors fewer concepts without shifting work to callers. A review can find nothing actionable. |
+| [swarm](https://skills.kitlangton.com/skills/swarm/SKILL.md) | `hc-flow` and `tower` read full reports and verify key claims. |
+| [effect](https://skills.kitlangton.com/skills/effect/SKILL.md) | We borrow only the reference layout. Short entries link to task-specific guides. No Effect requirements apply. |
+
+Workers run in visible hc terminals.
+Reviews retain file and line references. Posting comments requires separate approval.
+
+Reviewed 2026-12-14. All eight `SKILL.md` files matched the SHA-256 digests in
+[`skills.json`](https://skills.kitlangton.com/.well-known/skills.json).
+The index’s SHA-256 was `1d433b2087d6a2e60ebe36098717fc62548d32c406c3f513c6740c2311ad406a`.
 
 ## Test
 

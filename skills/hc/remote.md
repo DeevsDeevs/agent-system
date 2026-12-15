@@ -1,23 +1,49 @@
 # Other machines
 
-`hc machine ls` lists them. Your own file and shell tools only touch the machine you run
-on; everything else goes through hc.
+## Reach an agent
 
-```sh
-hc exec --on box --cwd /srv/app git status            # one command, exact output
-hc exec --on box sh -c 'cd ~/app && make test 2>&1 | tail -20'
-hc file read --on box /srv/app/src/x.rs --offset 200 --limit 100
-hc file edit --on box /srv/app/src/x.rs --old 'exact text' --new 'replacement'
-hc file write --on box /srv/app/notes.md < notes.md
-hc run --bg --on box --cwd /srv/app --name build cargo build   # address: box/tN
-hc wait box/tN; hc read box/tN --lines 40
-```
+Use the [peer checks and guarded send](peers.md#reach-an-existing-agent) with
+the complete `machine/terminal` address. Commands targeting that terminal take
+the address directly. A missing row in `hc ls` can mean the link stalled.
 
-- `exec` runs with the remote core's minimal PATH: tools from nix, devbox or `~/.local`
-  aren't found. Go through `sh -c` with full paths or an explicit `PATH=…`.
-- Remote paths start at that machine's home unless `--cwd` is set.
-- `file edit` needs the old text exactly once; add context until it's unique. Several
-  `--old`/`--new` pairs apply all or nothing.
-- A machine link can hang while `hc machine ls` still says connected. If a remote command
-  stalls, tell the person; don't retry in a loop.
-- Long or heavy remote work goes in a remote terminal (`hc run --bg --on`), not `exec`.
+To start a new peer, add `--on box --cwd app` before the agent command.
+Check which command or template exists there. A bare local `$HC_TERMINAL_ID`
+could target a different terminal there. Ask for a result file on that machine
+and collect it with `hc file read --on`. Reverse messages require the originating
+connection and a permitted parent address.
+
+## Commands and files
+
+Choose a configured machine with `hc machine ls`. For work that must outlast
+logout, check `keeps_running_after_logout` in `hc machine ls --json`. False
+means the last logout ends jobs. Treat null or absence as unconfirmed.
+
+Relative paths start at the remote home unless you supply `--cwd`. Local file
+tools stay local. Choose the authorized operation.
+
+| Need | Example |
+|---|---|
+| Short command | `hc exec --on box --cwd app -- git status` |
+| Read lines | `hc file read --on box app/src/lib.rs --offset 20 --limit 40` |
+| Exact edit | `hc file edit --on box app/src/lib.rs --old 'unique text' --new 'replacement'` |
+| Replace file | `hc file write --on box app/notes.md < notes.md` |
+| Long job | `hc run --bg --json --on box --name build --cwd app -- cargo build` |
+
+For `run` save the full `address` as `hc_remote`, including the machine.
+Use `hc wait --json -- "${hc_remote:?}"` in a new call. Keep that address
+through cleanup.
+
+- `exec` runs argv directly. Use `sh -c` for shell syntax and set PATH if needed.
+  Its timeout ends the job (default 60 s, maximum 600). Use `run` for long work.
+- Writes replace the whole file. Each `--old` must match once. Multiple edit pairs
+  succeed or fail together.
+
+## Stalled link
+
+A connected listing can hide a stall. Drafts can delay sends by 60 s after the
+last key by default. Sends to added machines can wait while the link stays open.
+Bound the outer tool call. Preserve stderr, exit status and the result file.
+A trailing command or pipe can mask failure.
+
+After disconnect or cancellation, report delivery as unknown. Check receipt
+or effects when reconnected. Retry only on confirmed non-delivery.

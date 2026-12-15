@@ -1,70 +1,127 @@
 ---
 name: validation-review
-description: "Bounded test and review pass for completed or proposed changes: verify, review before merge, check requirements, run e2e or smoke tests."
+description: "Read this guide before evaluating a PR, feature, branch or diff, including 'safe to merge?' and second looks. Use it for code review, rechecking fixes, drafting comments or replies, assessing feedback, validation and ship decisions."
 ---
 
-# Validation Review
+# Validation review
 
-Answer one question: **is this change good enough to ship under the user's review budget?** This is post-change validation, not open-ended debugging — if checks expose a concrete failure, report it in the verdict; switch to `diagnose` only when asked to root-cause.
+Review permits inspection and private reporting only. Tests, edits, delegation, posting, thread
+resolution, approval, merge and release need separate authorization. Respect scope, time, command
+and worker limits.
 
-## 1. Set the budget
+**Citations.** For reviews, decisions and visuals, number each file from 1 with
+`awk '{print FILENAME ":" FNR, $0}' ./a.ts ./b.ts ./c.ts`. For older revisions or
+without `awk`, use a numbered file view. Before reporting, verify each cited line
+supports the claim in that exact revision. Omit unverified line numbers.
 
-Identify or ask for scope (files/diff/branch), budget (max time, commands, subagents, e2e depth), and required evidence (unit/integration/e2e/manual smoke/signoff). Default budget when none given: inspect the diff and nearby tests, run narrow relevant checks, at most one focused subagent, and ask before full-workspace, expensive, destructive, or full-e2e runs.
+## Choose the answer before opening `explain`
 
-## 2. Review matrix
+- **Decision only.** “Safe to merge?” and “Should we ship or hold, and why?” ask
+  for a call. Reasons, risks and citations fit that request even when a feature
+  crosses layers. Skip `explain`, walkthroughs, pages and drafts.
+  Lead with ship, ship with follow-ups or hold. Usually one verified fact and its
+  consequence suffice. Hold for unmet requirements, missing required evidence or
+  material regressions. Keep conditions, uncertainty and residual risks that affect
+  the call, plus any requested details. Stop after the call and evidence.
 
-Four angles — for each, know what evidence would change the verdict:
+  “Ship. `label.ts:12` prints the original text, so `007` keeps both leading zeros.”
 
-1. **Requirements** — satisfies the request and acceptance criteria?
-2. **Logic** — edge cases, invariants, errors, state, concurrency, security.
-3. **Evidence** — tests/e2e/smoke that prove behavior.
-4. **Slop** — overbuild, fake confidence, brittle mocks, ignored failures, noisy docs.
+- **Full or mixed request.** Follow the full review format below when requested,
+  even alongside a decision. For other combinations, include each requested part.
 
-## 3. Inspect and run checks
+## A feature review
 
-Use project-native facts (changed files, callers, tests, CI conventions, specs/chains) and the narrowest meaningful command — e.g. `cargo check -p <crate>`, `cargo test -p <crate> <filter>`, `cargo clippy -p <crate> --all-targets` — full workspace or e2e only when budget and conventions justify it.
+**Start together.** For a material or cross-layer feature, use authorized parallel work
+when it saves time. [Tower leads](../tower/lead.md#feature-reviews) use `tower review` for
+local commits. Start the private walkthrough while reviewing. Share the revision, starting
+values, event order and timing. Give separate outputs and read-only project access. A paired reviewer
+skips `explain`, completes every check and delivers the text without waiting for the page.
+Keep the full trace in the diagram. In the answer give the intended change, the decisive
+counterexample or guard and the decision. Include the evidence, caveats and drafts below.
+Skip duplicate tables and recaps unless requested.
 
-Build a small dependency graph before running checks. Launch independent read-only checks and perspectives together; do not wait for typecheck before starting an unrelated docs/security review. Keep fix → targeted recheck and final-diff → review gates sequential. Do not parallelize commands that write the same outputs, contend heavily for the same resource, or would review a changing diff. Once the diff is frozen, full validation and independent final review should usually run concurrently, then be reconciled into one verdict.
+**Early finding.** If substantial work remains, share one blocker after checking intent
+and guards. Give trigger, consequence and verified `file:line`. Mark it provisional and
+keep reviewing. Tower workers use [finding](../tower/SKILL.md#early-finding) when allowed.
+Honor single-response requests. Never send a preliminary all-clear.
 
-For servers/browsers/e2e: run them in hc (`hc run --bg`, `hc wait --output <ready line>`; see the `hc` skill); run the smoke action with real assertions; capture concise evidence; `hc kill` and `hc rm` what you started when done. No large log dumps.
+### Final review
 
-## 4. Perspectives
+Open the reply and page with the intended before/after. Keep titles neutral. Give the
+verdict only after **Design check**. Here is a complete fictional example.
 
-Subagents only within budget, each scoped with `cwd`, exact files/diff, command limits, and output shape. Launch independent perspectives as several `Agent` calls in one message and continue other runnable checks; each reports back by itself. Useful angles: tests (missing tests, e2e plan), review (requirements, correctness), slop (overbuild, fake tests), and a language or ops specialist when the change needs one. Never delegate what one local command or file read proves.
+```md
+## Brush opacity
 
-Ask each reviewer an open question (what breaks, what is missing, which requirement is unmet), never to confirm that the change works. Change work that already passes only for a finding backed by a stated requirement or a failing check; for a concrete defect, such as a security hole, a race, data loss or a missed edge case, write the check that reproduces it first, then fix it; record the rest as follow-ups.
+Brush strokes used to be fully opaque. To request half opacity, the new slider
+saves 50 in the brush settings (`slider.ts:18`). [Follow one stroke to the canvas](stroke.html)
 
-## 5. Judge test quality
+**Design check.** The canvas expects a fraction. At `paint.ts:31`, `Math.min(1, 50)`
+gives 1, so the stroke stays opaque. Converting here costs a division per stroke
+but keeps the saved format unchanged.
 
-Good evidence exercises observable behavior through the right public seam, would catch the regression, is deterministic, and asserts meaning — not just "does not crash". Bad evidence: implementation-detail tests, unexplained snapshot updates, mocks bypassing the risky path, e2e actions without assertions, green checks unrelated to the change, expected values computed with the production formula, coverage numbers offered instead of proven behaviors, bug fixes without a reproducer that failed pre-fix, tests that pass only in one order.
+**Hold for the conversion.** I reviewed `main..opacity` by inspection. Rendering is untested.
 
-Altitude check: pure refactor → zero existing tests change; new feature or bug fix → tests added, existing unchanged; behavior change → the only case existing tests may change. A test breaking outside its case is a change-detector finding — flag it, never fix the test to green the diff.
+## Inline drafts
 
-## Verdict format
+`paint.ts:31`
 
-```text
-Verdict: Ship | Ship with follow-ups | Do not ship yet
-
-Requirements
-- met/missing: ...
-
-Checks run
-- command/e2e action — observed/planned/not run — pass/fail — what it proves
-
-Review findings
-- Blocker/Major/Minor/Nit — file/path — issue — recommended fix
-
-Subagent perspectives
-- perspective: key finding or "not used: reason"
-
-Remaining risk / Next action
-- ...
+> At 50% the stroke is still fully opaque. Can we divide by 100 before clamping?
 ```
 
-Severity: **Blocker** wrong behavior, data loss, security, failing required check · **Major** requirement gap or untested risky path · **Minor** maintainability · **Nit** optional polish, never blocks.
+**Walkthrough.** Even on a short diff, a material or cross-layer feature gets one
+[review page](../explain/SKILL.md). Solo, make it after any early finding. The lead
+reconciles the revision, example, state transitions and citations before linking it once.
+For inline requests, a failed handoff or unavailable tools, give a labelled flow and state
+missing checks. Explanation alone stops at the walkthrough.
 
-## Pitfalls
+**Finish once.** For saved reviews check file and line bounds with
+`node /path/to/validation-review/check.mjs ./project ./answer.md` using real paths.
+Check meaning, diff, base revisions and unsupported references manually. Keep sound
+citations. Revise for errors, missing evidence or requested style. Avoid repeating a
+trace the page already shows.
 
-- "Tests pass" is not proof requirements are met; a proposed command or coverage number is not evidence at all.
-- Never run expensive checks just to look thorough, ignore failed commands, or fake e2e coverage with unasserted actions.
-- Keep subagents inside budget; name remaining risk instead of shipping hidden uncertainty.
+## Narrower requests take precedence
+
+- **Recheck.** Compare the last reviewed revision with head and revisit callers.
+  Default to a line per issue with ID, status (fixed, partial, open, refuted or unchecked)
+  and decisive `file:line` evidence. Flag new regressions. Add drafts only if asked.
+- **Draft only.** Check the premise and return just the requested wording.
+- **Incoming feedback.** Verify each claim. Draft a proposal, clarification or reasoned disagreement
+  per open thread.
+- **Validation.** Use [bounded checks](validation.md). Report evidence against requirements.
+
+**Safe local edit or focused question.** Here is the whole answer.
+
+Searching for `tea` still finds `Tea` because `search.ts:9` lowercases both strings.
+
+Stop there. Skip headings, inventories and next steps. Expand for a real risk with evidence, location and draft.
+
+## What earns a finding
+
+Pin the supplied diff or base and head. Isolate unrelated commits. Read intent, discussion,
+callers and tests. Check fixture assumptions against host behavior. Skip duplicate and resolved points.
+
+In **Design check**, challenge a boundary invariant with a counterexample or guard, consequence
+and tradeoff. Can copies diverge from authoritative state mid-update? Consider relevant callers,
+schema constraints, transactions, replay, lifetime, migration, scale, late responses or offline recovery.
+
+Try to refute claims against guards, tests and intent. Distinguish new, newly exposed and
+pre-existing behavior. Separate conditional risks from reproduced failures. A counterexample
+that proves a defect is the finding. Give proof once with revision, file:line, trigger and each
+consequence. Order by impact. State checks run and material gaps. Zero findings is valid.
+
+For broad reviews, save revision, issue IDs, evidence, decisions and open checks in existing private
+task memory only when authorized.
+
+## Drafts
+
+End actionable reviews with separate **Inline drafts**. Verify each new issue's changed `file:line`
+in the full PR diff. For replies use the open thread's ID or topic. Keep broader concerns in the
+summary. Quote only paste-ready text. Give one trigger and consequence per comment, with a
+small fix or genuine question if useful. Leave extended proof in the review. Omit severity,
+process notes and empty sections.
+
+For drafts, rechecks and replies, match only confirmed user comments from this project. Otherwise
+write plainly. Use project guidance or the optional untracked `~/.config/agent-system/review-style.md`.
+Never transfer examples or read unrelated private material.

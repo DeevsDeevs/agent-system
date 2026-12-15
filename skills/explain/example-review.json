@@ -1,0 +1,33 @@
+{
+  "mode": "review",
+  "title": "Returning copy 17 makes hold 4 ready immediately",
+  "kind": "Review",
+  "subject": "library-desk #000",
+  "stamp": "commit abc1234",
+  "lead": "The desk used to reserve returns overnight. Now it holds the copy for the waiting reader as soon as it is scanned.",
+  "case": "copy 17 of one title, returned at 10:05 with one reader waiting",
+  "flow": [
+    { "event": "Desk scans copy 17", "gives": "copy id" },
+    { "owner": "Loans", "does": "Closes the loan", "note": "was: only marked returned", "mark": "changed", "src": 1, "gives": "freed copy" },
+    { "owner": "Holds", "does": "Gives it to the next reader", "mark": "new", "src": 2, "gives": "hold 4 ready" },
+    { "result": "Reader is told at 10:05" }
+  ],
+  "choices": [
+    { "at": "Holds", "asks": "Is anyone waiting for this title?", "src": 2,
+      "ways": [
+        { "when": "a reader waits", "taken": true, "then": [{ "result": "Copy is kept at the desk" }] },
+        { "when": "nobody waits", "then": [{ "result": "Copy is listed as free" }] }
+      ] }
+  ],
+  "state": {
+    "columns": ["Loan 88", "Copy 17", "Hold 4"],
+    "rows": [
+      { "when": "Before the scan", "cells": ["open", "out", "waiting"] },
+      { "when": "After the scan", "cells": ["closed", "at the desk", "ready"], "changed": [1, 2, 3], "src": 1 }
+    ]
+  },
+  "sources": [
+    { "at": "desk/loans.py:31", "says": "the return handler now calls the holds queue" },
+    { "at": "desk/holds.py:12", "says": "the first waiting hold takes the copy" }
+  ]
+}

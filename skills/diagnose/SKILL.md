@@ -1,69 +1,67 @@
 ---
 name: diagnose
-description: "Disciplined debugging loop for broken behaviour, failing builds, flaky commands, hung processes or regressions. Use when asked to debug or find a root cause."
+description: "Find why something is broken, slow, flaky, hanging or different from before. Use for 'why is this so slow', 'it fails sometimes', 'it just hangs', 'this used to work', 'works locally but not in CI', debugging and root-cause asks, and before accepting that a tool 'can't' do something. Not for reviewing a finished change, explaining code, or an error whose message names the fix."
 ---
 
 # Diagnose
 
-Use when correctness is uncertain. Do not patch from vibes: make the bug observable, prove the cause, fix the smallest thing, verify against the original symptom. Use the target repo's native build/test/runtime commands as the evidence loop.
+Find the cause from evidence and say how sure you are. Whether you also run things or fix it
+depends on what was asked.
 
-## 1. Define the symptom
+## Before acting
 
-```text
-Expected: ...
-Actual: ...
-Observed in: command/log/file/process id/agent id/artifact id
-```
+- **Scope.** Settle what you may do before doing it. Asked only to look, or under read-only
+  rules: read, do not run anything that changes state, do not fix; report the cause, the evidence
+  and what a run would settle. Edits, new tests, test suites, installs, git writes and attaching
+  to or stopping processes happen only where the user and the project's rules allow; when unsure,
+  ask once, with the one action you want.
+- **Evidence already there.** Read it first: the error text, logs, traces, CI output, the recent
+  diff and history, what the conversation already showed. Often the cause is in it.
+- **Vague report.** Work from the clues within reach (the last failing command, recent changes,
+  logs) and ask only for what they cannot give.
 
-If the report is vague, ask for the missing observable (exact command, stack trace, id, log path, repro steps). Do not chase unrelated warnings until they connect to this symptom.
+## By symptom
 
-## 2. Orient just enough
+| It is | Look for |
+| --- | --- |
+| Failing every time | the shortest command or input that shows it |
+| Flaky | how often, and what differs between a passing and a failing run (order, shared state, timing, concurrency) |
+| Slow | a baseline (an earlier version, a smaller input) and which phase holds the time, before reading code for causes |
+| Hanging | what it waits on: its last output, its state, a stack if one can be had |
+| Used to work | the last good version and what changed since |
+| "The tool can't" | where the limit is enforced (below) |
 
-Identify only the smallest relevant area: repo root/cwd, package/crate/service, entrypoint triggering the symptom, closest test/fixture/log source, and expensive commands to avoid. Never map the whole codebase.
+Ready commands for these: `recipes.md`.
 
-## 3. Build the feedback loop
+## Proving the cause
 
-Find the fastest deterministic loop that reaches the bug, e.g. `cargo test -p <crate> <filter> -- --nocapture`, a focused unit test, a CLI run on fixture input, a request script against a dev server, a replay of a captured event, or a small throwaway harness when no seam exists.
+- State each plausible cause so a check could refute it: "the retry budget is shared across
+  requests, so two concurrent calls exhaust one counter", not "state bug". Check the likeliest
+  first, one cause and one variable at a time.
+- When runs are allowed, use the fastest command that reaches the problem with the repo's own
+  tools, and confirm it shows the user's symptom, not a nearby failure. Slow ones and servers go
+  through the `hc` skill, never `&`, `nohup`, `disown` or `setsid`.
+- Prefer existing logs and tests to new instrumentation; tag anything you add (`[DEBUG-7f3a]`) so
+  it can be removed.
+- A cause is proven when a check showed what it predicts and the alternatives do not. Otherwise
+  report it as the likeliest, with what would settle it.
 
-- Slow repro loops and servers: run them in hc (`hc run --bg`, then `hc wait` or `hc wait --output <ready line>`; see the `hc` skill) — never `&`, `nohup`, `disown`, `setsid`.
-- Subagents only for independent investigation, tightly scoped with `cwd` and exact files; continue other runnable probes while it runs; its report arrives by itself.
-- For long diagnoses, save a chain link (`chains` skill) with the symptom, repro command, hypotheses tested, files touched, ids, and next step.
+## "It can't" is a claim
 
-Do not proceed until the loop reproduces the bug or proves more evidence is needed.
+When the cause looks like a limit of a tool, API or library, find where it is enforced (source
+line, spec clause, the code that prints the error) and whether it is real, only in the surface we
+call, or avoidable in a lower layer we control. Report the exact constraint, where it lives and
+what observation would change the answer. Without the source, say the limit is unverified and
+what you relied on.
 
-## 4. Reproduce and minimize
+## Fixing, when asked to
 
-Confirm the loop matches the user's symptom, not a nearby failure. Then reduce to the smallest file set, command, input, and package, and the shortest log excerpt that proves the problem. For flaky bugs, raise the reproduction rate: repeat, isolate shared state, pin cwd, tune concurrency/stress, record pass/fail counts.
+Fix the smallest thing, then rerun the original repro, not only the narrowed one. Add a regression
+check where a test seam exists and tests are allowed. A fix made without reproducing is reported
+as unverified.
 
-## 5. Hypothesize before probing
+## Report
 
-Non-obvious bugs: 3–5 ranked hypotheses before changing code. Obvious ones: state the single likely cause and its confirming check.
-
-```text
-Hypothesis: [cause]
-Prediction: if true, [specific check] shows [specific result].
-Probe: [command/read/log inspection]
-```
-
-"The retry budget is shared across requests; two concurrent fixture calls will exhaust the same counter" is a hypothesis. "State bug" is not.
-
-## 6. Probe narrowly
-
-One hypothesis, one variable per probe. Prefer existing logs/tests/traces before adding instrumentation; tag any added debug output with a unique marker like `[DEBUG-7f3a]`; probe decision boundaries, never "log everything". Keep notes: hypothesis → probe → result → next.
-
-Rust probes: `RUST_BACKTRACE=1`, targeted `RUST_LOG=<module>=debug`, focused assertions, trait impl/feature-flag/cfg inspection, shared state through `Arc`/locks/caches/globals, behavior with/without concurrency/retries/timeouts. For performance regressions, measure a baseline (command, input, sample size, variance) before fixing; then bisect or profile.
-
-## 7. Fix with a regression guard
-
-State the minimal fix and what will prove it. After editing: rerun the minimized loop, the original loop, and the narrowest relevant package checks; add a durable regression check when a good test seam exists — if none does, say so and recommend the smallest future validation improvement.
-
-## 8. Cleanup and report
-
-Remove `[DEBUG-...]` probes and throwaway harnesses, stop unneeded background processes, reference useful artifacts by id/path. Report: root cause, fix, verified-by, remaining risk / follow-up.
-
-## Pitfalls
-
-- No patching before reproducing unless the user explicitly accepts a speculative fix.
-- No whole-workspace runs when a package-level loop proves the symptom.
-- A passing narrow check counts only after the original repro also passes.
-- Broad subagent sweeps are not "diagnosis"; bound cwd, files, and tool count.
+Cause, evidence, what was and was not verified, remaining risk, and the fix or the proposed one.
+Remove probes and stop what you started. If the work outlasts the session, save a link (`chains`
+skill): symptom, repro, each cause tried and its result, next step.
