@@ -1,0 +1,63 @@
+{
+  "title": "Resuming saves 10 MB on this upload",
+  "kind": "Pull request",
+  "subject": "upload-service #000",
+  "stamp": "1 Jan 2030 · commit abc1234",
+  "lead": "A file travels in 5 MB parts and the server keeps every finished part.",
+  "case": "a 23 MB file, the connection drops at 14 MB",
+  "amounts": {
+    "unit": "MB", "total": 23, "ticks": [5, 10, 15],
+    "alt": "A 23 MB file, connection drops at 14 MB. Before: all 14 MB are sent twice. After: parts 1 and 2 are kept, 4 MB of part 3 are sent twice.",
+    "mark": { "at": 14, "label": "drop at 14 MB" },
+    "bars": [
+      { "label": "Before", "note": "one whole file", "result": "14 MB sent twice",
+        "parts": [{ "n": 14, "kind": "lost" }, { "n": 9 }] },
+      { "label": "After", "note": "five parts", "result": "4 MB sent twice", "split": true,
+        "parts": [{ "n": 5, "kind": "kept" }, { "n": 5, "kind": "kept" }, { "n": 4, "kind": "lost" }, { "n": 1, "joined": true }, { "n": 5 }, { "n": 3 }] }
+    ],
+    "key": { "kept": "kept by the server", "lost": "sent twice", "rest": "still to send" }
+  },
+  "flow": [
+    { "event": "Connection returns", "note": "browser goes online", "gives": "upload id" },
+    { "owner": "Upload queue", "does": "Asks what is missing", "note": "was: starts at byte 0", "mark": "changed", "src": 1, "gives": "part numbers" },
+    { "owner": "Part ledger", "does": "Lists finished parts", "note": "one row per part", "mark": "new", "src": 2, "gives": "parts 3, 4, 5" },
+    { "owner": "Blob store", "does": "Stores each part", "note": "joins them at the end", "gives": "file url" },
+    { "result": "File is complete", "note": "13 MB sent after the drop" }
+  ],
+  "choices": [
+    { "at": "Upload queue", "asks": "What does the ledger hold for this upload?", "src": 1,
+      "ways": [
+        { "when": "some parts", "taken": true, "then": [{ "owner": "Upload queue", "does": "Sends only the missing parts", "note": "here: parts 3, 4, 5" }] },
+        { "when": "no rows", "then": [{ "owner": "Upload queue", "does": "Starts at part 1", "note": "same as a new upload" }] },
+        { "when": "every part", "then": [{ "result": "File is complete", "note": "nothing is sent again" }] }
+      ] }
+  ],
+  "state": {
+    "note": "what each owner holds",
+    "columns": ["Part ledger", "Blob store"],
+    "rows": [
+      { "when": "Before the drop", "cells": ["parts 1, 2", "10 MB in two parts"] },
+      { "when": "After reconnect", "cells": ["parts 1 to 5", "23 MB, one file"], "changed": [1, 2] }
+    ]
+  },
+  "limits": {
+    "how": "by reading the change; nothing was run",
+    "rows": [
+      { "label": "Weak", "weak": true, "src": 3, "text": "The same file from two tabs. Nothing makes a part unique per upload, so the ledger can hold it twice." },
+      { "label": "Not known", "text": "Whether the parts of an abandoned upload are ever removed. No cleanup was found in the change." }
+    ]
+  },
+  "folds": [
+    { "title": "Files", "note": "9 · app +58 −35 · tests +316 −95 · docs +27",
+      "rows": [
+        { "label": "Browser", "text": "upload/queue.ts changed · upload/split.ts new" },
+        { "label": "Server", "text": "uploads/ledger.py new · uploads/routes.py changed" },
+        { "label": "Tests, docs", "text": "four test files · docs/uploads.md" }
+      ] }
+  ],
+  "sources": [
+    { "at": "upload/queue.ts:41", "says": "the reconnect handler, before and after" },
+    { "at": "uploads/ledger.py:12", "says": "a row is written after the checksum check; missing() reads the rows" },
+    { "at": "uploads/ledger.py:8", "says": "the table has no unique key on upload and part" }
+  ]
+}

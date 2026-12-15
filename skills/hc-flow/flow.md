@@ -1,51 +1,66 @@
-# flow.mjs scripts
+# Legacy flow.mjs reference
 
-The script starts with a plain `meta` literal, then a body with top-level `await` and
-`return`, with no imports:
+**Use [guarded manual delivery](SKILL.md#by-hand) by default.** Never run the
+[runner](flow.mjs) unattended. Consider only trusted, supervised scripts with
+explicit authority for the permissions, file writes and worker cleanup below.
+
+## Risks
+
+- The runner waits up to 60 s for readiness. It preserves workers on readiness
+  timeout or when an ended wait reports a block. It trusts the launch address,
+  sends without `--if idle` and ignores `started`. A late permission prompt
+  or lost send reply can trigger `kill` and `rm`.
+- Cleanup also runs after success, failures, deadlines, early script exit and
+  Ctrl-C. It skips workers recorded as blocked, never rechecks identity or
+  status before killing and ignores cleanup errors.
+- Bare harness names can select same-named hc templates even after `--`.
+  Model flags can become task text. Check the target’s templates and verify
+  the actual model in session records. The log shows the request.
+- Defaults include Codex `--no-daemon`, non-pi `--add-dir`, Claude
+  `--permission-mode auto` unless supplied, and agy session trust for the
+  exact `cwd` unless `--settings` is supplied. Omitting remote `cwd` adds no trust.
+- Existing directories are reused. `result.json` can be overwritten and old
+  worker files mistaken for new ones. Use a fresh private local `--dir`.
+  Generated run names can repeat, including on remote machines.
+
+## Script
+
+The CLI is `node flow.mjs run <script.js> [--args JSON] [--max N] [--dir DIR]`.
+Use an absolute script path in private scratch. `--dir` overrides local storage
+only. Defaults use `hc-flow/<run>` under `XDG_STATE_HOME` or `~/.local/state`.
+`--max` limits concurrent calls (default 4). `--args JSON` supplies `args`.
+
+Scripts start with a literal `meta` and use top-level `await` and `return`
+without imports. Keep the label even if a worker fails.
 
 ```js
-export const meta = { name: 'review-auth', description: 'Three lenses on src/auth, then a judge' }
+export const meta = { name: 'review', description: 'Check the retry contract' }
 phase('Review')
-const lenses = ['correctness', 'security', 'tests']
-const found = await parallel(lenses.map((lens) => () =>
-  agent(`Review src/auth through the ${lens} lens only. READ-ONLY. List concrete issues with file:line.`, { label: lens, cwd: args.repo })))
-phase('Judge')
-return await agent(`Merge these reviews, drop duplicates and anything unproven:\n\n${found.filter(Boolean).join('\n\n---\n\n')}`, {
-  harness: 'claude', label: 'judge', cwd: args.repo,
-  schema: { type: 'object', required: ['issues'], properties: { issues: { type: 'array' } } },
-})
+const roles = ['client', 'server']
+const reports = await parallel(roles.map(role => () =>
+  agent('Trace retries in src/' + role + '.rs. Read-only. Cite lines and exceptions.',
+    { label: role, harness: args?.harness, model: args?.model })))
+return roles.map((role, i) => ({ role, report: reports[i] }))
 ```
 
-- `agent(prompt, opts)` starts one worker, briefs it, and resolves with its result file's
-  text (with `schema`, the parsed object). It rejects with the reason when the worker errors,
-  exits, times out or writes no valid result after one retry. Options:
-  - `harness`: `'pi'` (default), `'claude'`, `'codex'` or `'agy'` (Antigravity). `model`: the harness's own model
-    string; omit for its default.
-  - `cwd` (default: the runner's), `on` (an hc machine), `label` (the terminal is named
-    `<run>-<label>`).
-  - `schema`: a JSON schema. The worker writes one JSON object; the runner checks that it's
-    an object with the required keys.
-  - `args`: extra CLI args for the harness, for example `['--permission-mode', 'acceptEdits']`
-    for claude. claude starts with `--permission-mode auto` unless `args` sets a mode; the
-    runner adds no other permission flags, only `--add-dir <run dir>` for claude, codex and
-    agy so they can write the result file, and `--no-daemon` for codex. agy trusts exact
-    folders only, so the runner trusts its `cwd` for that session (`--settings`, nothing
-    saved) unless `args` has its own `--settings`. With `on`, give `cwd` as the folder's
-    real path there: it is trusted as written, and without a `cwd` nothing is.
-  - `timeout`: seconds for the whole agent (default 1800). `phase`: shown in its start line.
-- A worker that is `blocked`, or not ready within 60 s (a trust or login prompt), is left
-  running for the person. The runner prints `BLOCKED <name> <address>: <screen>`, lists it
-  in `result.json`, and `agent()` rejects. Workers belong to the terminal that started the
-  runner, so a blocked one outlives the runner.
-- `parallel(thunks)` takes functions, waits for all, and turns a rejection into `null`.
-  `pipeline(items, ...stages)` moves each item through the stages on its own; a stage gets
-  `(previous, item, index)`, and a throw or `null` ends that item as `null`. Prefer
-  `pipeline` over chained `parallel` calls unless a stage needs every earlier result.
-- `phase(title)` and `log(text)` print progress lines; `args` is `--args` parsed as JSON.
-- Ctrl-C or `hc kill flow-<name>` removes the workers the runner started and exits 130.
-- Workers get your brief plus a footer: write the answer to `<run dir>/<name>.md` (or
-  `.json`), finish the turn, don't `hc send`, start no other agents. Finishing the turn is
-  the signal. The runner isn't an agent and can't receive messages. With `on`, the result
-  is written in that machine's state dir and read back with `hc file read --on`.
-- Not yet: resuming a stopped run, a worktree per writer, cost caps. For writers that
-  touch the same repo, give each its own files or folder, or run them one after another.
+- `agent(prompt, opts)` resolves to file text or, with `schema`, parsed JSON.
+  Only object shape and required keys are checked. Verify values yourself.
+- `parallel(thunks)` preserves order and returns `null` for rejected calls.
+  `pipeline(items, ...stages)` advances items independently. Each stage receives
+  `(previous, item, index)` starting with the item. Throwing or returning null
+  stops that item as `null`. `phase(title)` and `log(text)` print progress.
+- Options include `label`, `phase`, `cwd`, `on` (machine), `harness` (default `pi`),
+  `model` (harness default), `args` (extra flags), `schema` and `timeout`
+  (seconds, default 1800 from launch). A stalled send can exceed that budget.
+
+## Collect
+
+The runner requests `<run dir>/<name>.md` (`.json` with a schema), no chat report
+and no further delegation. A missing, unreadable, empty or invalid result
+triggers one unguarded correction. A failed remote read can cause this even
+when the file exists. Check the original file and worker before any further send.
+
+`result.json` records `{name, run, ok, result | error, blocked: [{name, address, reason}]}`.
+Exit 0 means the script returned, 1 means it threw, 2 signals runner or usage errors.
+Ctrl-C attempts cleanup and exits 130. Inspect `null` results, `blocked` and saved
+addresses even when `ok` is true. An empty `blocked` list cannot confirm cleanup.

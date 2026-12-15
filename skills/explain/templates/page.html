@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resuming saves 10 MB on this upload</title>
+<!-- The example is made up. Replace it with the actual case, keep the classes, delete what has nothing to show. Guide: ../page.md. For the markup of a choice or a state table, run visual.mjs on ../example-full.json. -->
+<style>
+:root{color-scheme:light;--bg:#dcdcd7;--fg:#121212;--muted:#5d5d59;--line:#c3c3bd;--tile:#cecec8;--accent:#e84a00;--accent-text:#963000;
+--mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+*{box-sizing:border-box}
+/* Paper grain drawn in place, no file to ship. The gutter keeps the width still when a scrollbar appears. */
+html{scrollbar-gutter:stable;background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .11 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E")}
+body{margin:0 auto;max-width:1000px;padding:0 20px 56px;color:var(--fg);font:13px/1.5 var(--mono);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+h1,h2,p,ol,ul,figure{margin:0;padding:0}
+ol,ul{list-style:none}
+a{color:inherit;text-underline-offset:3px}
+a:hover,summary:hover{color:var(--accent-text)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+::selection{background:var(--fg);color:var(--bg)}
+p,.t{font:15px/1.5 var(--sans);max-width:64ch}
+
+/* Labels are small mono capitals. h1 is the answer. */
+header,h2,summary,.flow small,.rows b,.plot>div:not([class]),.key,.states th{font:500 11px/1.5 var(--mono);letter-spacing:.06em;color:var(--muted)}
+/* Capitals only for the page's own headings. Names, paths and values keep the case they were written in. */
+h2,summary,header b{text-transform:uppercase} h2 span,summary span{text-transform:none}
+header,h2,summary{display:flex;justify-content:space-between;flex-wrap:wrap;gap:0 20px}
+header{padding:26px 0 10px;border-bottom:1px solid var(--fg)}
+header b,h2,summary{font-weight:500;color:var(--fg)}
+h1{font:500 clamp(25px,4vw,40px)/1.1 var(--mono);letter-spacing:-.035em;text-wrap:balance;max-width:26ch;margin:28px 0 10px}
+.lead{font-size:17px;text-wrap:balance}
+section,figure{margin-top:34px}
+h2{border-top:1px solid var(--fg);padding:8px 0 14px}
+h2 span,summary span{color:var(--muted)}
+code{font:12.5px var(--mono);overflow-wrap:anywhere}
+
+/* .measure: amounts drawn to scale, before and after on one axis. Each <i> takes style="flex:<amount>". kept = solid, lost = hatched, no class = still to come.
+   .parts rules off the units; .cut joins a piece to the one before it. .drop sits at left:calc(100% * at / total), inside .plot. */
+.plot{position:relative;padding-top:24px}
+.plot:not(:has(.drop)){padding-top:0}
+.plot>div:not([class]){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;margin:14px 0 6px;overflow-wrap:anywhere}
+.plot>div>em{max-width:40vw;text-align:right}
+.measure b{font-weight:500;color:var(--fg)}
+.measure em,.rows .weak b{font-style:normal;font-weight:600;color:var(--accent-text)}
+.bar,.scale,.key{display:flex}
+.bar{height:34px}
+.bar i{box-shadow:inset 0 0 0 1px var(--fg)}
+.bar .kept{background:var(--fg)}
+.bar .lost{box-shadow:inset 0 0 0 1px var(--accent);background:repeating-linear-gradient(-45deg,var(--accent) 0 2px,transparent 2px 6px)}
+/* The gap between units is painted inside the segment, so it takes no width and the marks stay where the numbers say. */
+.parts i+i:not(.cut){box-shadow:inset 3px 0 0 var(--bg),inset 4px 0 0 var(--fg),inset 0 0 0 1px var(--fg)}
+.parts i+.lost:not(.cut){box-shadow:inset 3px 0 0 var(--bg),inset 4px 0 0 var(--accent),inset 0 0 0 1px var(--accent)}
+.drop{position:absolute;left:var(--at);top:0;bottom:12px;border-left:2px solid var(--accent);font:600 11px/1.5 var(--mono);letter-spacing:.06em;color:var(--accent-text)}
+/* Anchor the same fraction of the label as the marker on the plot. */
+.drop span{position:absolute;white-space:nowrap;transform:translateX(calc(-2px - var(--at,50%)));background:var(--bg);padding:0 6px}
+.scale{margin-top:6px;color:var(--muted);font-size:11px;height:18px}
+.scale span:last-child{text-align:right}
+.key{flex-wrap:wrap;gap:2px 20px;margin-top:10px;text-transform:none;letter-spacing:0;font-size:12px}
+.key i{display:inline-block;width:18px;height:11px;margin-right:7px;vertical-align:-1px}
+
+/* .flow: event, owners, result as boxes; li.via names the data handed on. Down on a phone, across on a desktop.
+   At most five boxes. On a desktop up to four boxes run across; five do so only with class="fits". .tall keeps any flow vertical. data-mark puts a tab on the border without moving anything. */
+.flow{display:flex;flex-direction:column}
+.flow>li{position:relative;border:1px solid var(--fg);padding:10px 12px 12px;min-width:0;overflow-wrap:anywhere}
+.flow strong{display:block;font:500 15px/1.25 var(--sans);margin:3px 0 4px}
+.flow span{display:block;font-size:12px;color:var(--muted)}
+.flow>.ends{border-color:var(--line);background:var(--tile)} .ends span,.ends small{color:#4a4a47}
+.flow>[data-mark]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.flow>[data-mark=removed]{border:1px dashed var(--fg);box-shadow:none}
+.flow>[data-mark]::after{content:attr(data-mark);position:absolute;top:-9px;right:9px;padding:0 5px;background:var(--bg);font:600 10.5px/16px var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--accent-text)}
+.flow>.via{border:0;padding:7px 0 12px 24px;font-size:12px;color:var(--muted)}
+.flow>.via::before{content:"";position:absolute;left:11px;top:0;bottom:6px;border-left:1px solid var(--fg)}
+.flow>.via::after{content:"";position:absolute;left:7px;bottom:0;border:4.5px solid transparent;border-top:7px solid var(--fg);border-bottom:0}
+
+/* ul.ways under ol.flow.ask: one decision, then a row per outcome. span.if is the condition, written on its connector;
+   li.taken is the case shown. Each row draws the trunk upwards from its own connector, so the trunk ends at the last one. */
+.flow.ask{width:fit-content;min-width:min(100%,20rem)}
+.ways{margin-left:11px;overflow:hidden}
+.ways>li{display:flex;align-items:flex-start;padding:10px 0 2px}
+.ways .flow{flex:1;min-width:0}
+.if{position:relative;flex:0 0 clamp(7.5rem,28%,11rem);display:grid;grid-template-rows:1fr 1fr;gap:10px;padding:0 14px 0 10px;font-size:12px;line-height:1.3;overflow-wrap:anywhere;color:var(--muted);background:linear-gradient(var(--fg),var(--fg)) 0 50%/100% 1px no-repeat}
+.if::before{content:"";position:absolute;left:0;bottom:50%;height:2000px;border-left:1px solid var(--fg)}
+.if::after{content:"";position:absolute;right:0;top:calc(50% - 4.5px);border:4.5px solid transparent;border-left:7px solid var(--fg);border-right:0}
+.taken>.if{color:var(--fg);font-weight:600}
+
+/* table.states, inside div.wide: moments down, things across, class="now" on the cell that changed. For a sequence or states, where nothing is an amount.
+   A table by hand scrolls sideways when it is too wide. With class="stack", ARIA table roles and data-label on each cell (as visual.mjs writes it), a phone shows each moment as a block of labelled values. */
+.wide{overflow-x:auto;position:relative} .states{border-collapse:collapse;width:100%}
+.states th,.states td{overflow-wrap:break-word;text-align:left;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}
+.states .now{font-weight:600;color:var(--accent-text)}
+
+/* .rows: ruled rows, a label then content. Pressure pass, files, sources. */
+.rows>li{display:grid;grid-template-columns:7rem minmax(0,1fr);gap:2px 16px;padding:9px 0;border-bottom:1px solid var(--line)}
+.rows>li:target{background:var(--tile)}
+.rows b{font-weight:500;padding-top:2px}
+.rows .holds b{color:var(--fg)}
+.rows .t{display:block;font-size:14px}
+/* A citation is a 24px square so a thumb can hit it; the size is the same at every width. */
+.ref{display:inline-block;min-width:24px;height:24px;font:500 11px/22px var(--mono);text-align:center;text-decoration:none;border:1px solid;margin-left:6px;vertical-align:middle;color:var(--muted)}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:9px 0;justify-content:flex-start;gap:0 9px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"+"} [open]>summary::before{content:"−"}
+summary span{margin-left:auto}
+details .rows>li:first-child{border-top:1px solid var(--line)}
+details .rows>li:last-child{border:0}
+
+@media(max-width:560px){.rows>li{grid-template-columns:1fr}
+ .stack,.stack tbody,.stack tr,.stack th,.stack td{display:block}
+ .stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .stack tr{padding:9px 0;border-bottom:1px solid var(--line)}
+ .stack th,.stack td{padding:2px 0;border:0}
+ .stack tbody th{color:var(--fg);padding-bottom:5px}
+ /* Label and value are two table cells, so whatever the value holds (text, code, links) stays together as one cell. A grid would place each piece separately. */
+ .stack td{display:table;table-layout:fixed;border-collapse:separate;border-spacing:0;width:100%;overflow-wrap:anywhere}
+ .stack td::before{content:attr(data-label);display:table-cell;width:7rem;padding-right:12px;font:500 11px/1.7 var(--mono);letter-spacing:.06em;color:var(--muted)}
+}
+/* Across only when the page has its full width, and only when it is sure to fit: up to four boxes, or class="fits",
+   which visual.mjs adds after counting the words. Anything else stays top to bottom. A connector is never narrower
+   than its longest word; if a row is fuller than promised, the boxes give way and the page still never scrolls sideways. Without :has() support every flow simply stays top to bottom. */
+@media(min-width:1000px){
+ .flow:is(.fits,:not(:has(>:nth-child(8)))):not(.tall){flex-direction:row}
+ .flow:is(.fits,:not(:has(>:nth-child(8)))):not(.tall)>li{flex:1 1 0}
+ .flow:is(.fits,:not(:has(>:nth-child(8)))):not(.tall)>.via{flex:0 0 auto;align-self:center;min-width:min-content;max-width:6.5rem;overflow-wrap:break-word;padding:0 9px 7px;text-align:center;line-height:1.3;border-bottom:1px solid var(--fg)}
+ /* An empty block keeps even a one-letter connector 52px long. */
+ .flow:is(.fits,:not(:has(>:nth-child(8)))):not(.tall)>.via::before{position:static;display:block;width:34px;border:0}
+ .flow:is(.fits,:not(:has(>:nth-child(8)))):not(.tall)>.via::after{left:auto;right:0;bottom:-5px;border:4.5px solid transparent;border-left:7px solid var(--fg);border-right:0}
+ .ways>li{align-items:center}
+}
+@media print{
+ :root{--bg:#fff;--line:#aaa;--tile:#fff;--muted:#444}
+ html{background:#fff} @page{margin:14mm} body{max-width:none;padding:0}
+ h2,summary,.ask{break-after:avoid} figure,.flow,.ways>li,.rows>li,.states tr{break-inside:avoid}
+ /* A choice, a state table and a short fold each stay on one sheet when they fit on one. */
+ section:has(.ways),section:has(.states),details{break-inside:avoid}
+ /* Paper cannot scroll: a value with no break point may wrap anywhere, so it never runs off the sheet. Headers keep their words and hold the columns open. */
+ .states td{overflow-wrap:anywhere}
+ header{padding-top:0} h1{margin-top:16px} section,figure{margin-top:18px} h2{padding-bottom:8px}
+ .flow>li{padding:4px 10px 5px} .flow strong{margin:1px 0} .flow>.via{padding:3px 0 8px 24px}
+ /* With a comparison chart, print the main flow labels and short source notes inline. */
+ .measure[data-review]{margin-top:14px}
+ .measure[data-review] .bar:not(i){height:22px}
+ .measure[data-review] .plot>div:not([class]){margin:6px 0 3px}
+ .measure[data-review]~section>.flow:not(.ask)>li:not(.via){display:flex;align-items:baseline;gap:0 12px;flex-wrap:wrap}
+ .measure[data-review]~section ol.rows>li{padding:4px 0;grid-template-columns:2em minmax(0,1fr);gap:8px}
+ .measure[data-review]~section ol.rows code+.t{display:inline;margin-left:10px;font-size:12px}
+ .measure[data-review]~section .states td,.measure[data-review]~section .states th{padding:4px 10px 4px 0}
+ details::details-content{content-visibility:visible;display:block}
+ *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}
+</style>
+</head>
+<body>
+<header><span><b>Pull request</b> · upload-service #000</span><span>1 Jan 2030 · commit abc1234</span></header>
+
+<!-- First screen: the answer as the title, one sentence, the data drawn to scale. -->
+<h1>Resuming saves 10&nbsp;MB on this upload</h1>
+<p class="lead">A file travels in 5 MB parts and the server keeps every finished part.</p>
+
+<figure class="measure" role="img" aria-label="A 23 MB file, connection drops at 14 MB. Before: all 14 MB are sent twice. After: parts 1 and 2 are kept, 4 MB of part 3 are sent twice.">
+ <div class="plot">
+ <div class="drop" style="--at:calc(100%*14/23)"><span>drop at 14 MB</span></div>
+ <div><span><b>Before</b> · one whole file</span><em>14 MB sent twice</em></div>
+ <div class="bar"><i class="lost" style="flex:14"></i><i style="flex:9"></i></div>
+ <div><span><b>After</b> · five parts</span><em>4 MB sent twice</em></div>
+ <div class="bar parts"><i class="kept" style="flex:5"></i><i class="kept" style="flex:5"></i><i class="lost" style="flex:4"></i><i class="cut" style="flex:1"></i><i style="flex:5"></i><i style="flex:3"></i></div>
+ <div class="scale" aria-hidden="true"><span style="flex:5">0</span><span style="flex:5">5</span><span style="flex:5">10</span><span style="flex:5">15</span><span style="flex:3">23 MB</span></div>
+ </div>
+ <figcaption class="key"><span><i class="bar kept" style="background:var(--fg)"></i>kept by the server</span><span><i class="bar"><i class="lost" style="flex:1"></i></i>sent twice</span><span><i class="bar"><i style="flex:1"></i></i>still to send</span></figcaption>
+</figure>
+
+<section><h2>How <span>reconnect to stored file</span></h2>
+<!-- class="fits": these five boxes are known to fit across. Leave it out when unsure and the flow stays top to bottom. -->
+<ol class="flow fits">
+ <li class="ends"><small>Event</small><strong>Connection returns</strong><span>browser goes online</span></li>
+ <li class="via">upload id</li>
+ <li data-mark="changed"><small>Upload queue</small><strong>Asks what is missing</strong><span>was: starts at byte 0<a class="ref" href="#s1">1</a></span></li>
+ <li class="via">part numbers</li>
+ <li data-mark="new"><small>Part ledger</small><strong>Lists finished parts</strong><span>one row per part<a class="ref" href="#s2">2</a></span></li>
+ <li class="via">parts 3, 4, 5</li>
+ <li><small>Blob store</small><strong>Stores each part</strong><span>joins them at the end</span></li>
+ <li class="via">file url</li>
+ <li class="ends"><small>Result</small><strong>File is complete</strong><span>13 MB sent after the drop</span></li>
+</ol>
+</section>
+
+<!-- What the explanation rests on. Say how you looked. Critique belongs to a review, not here. -->
+<section><h2>Limits <span>by reading the change; nothing was run</span></h2>
+<ul class="rows">
+ <li class="weak"><b>Weak</b><span class="t">The same file from two tabs. Nothing makes a part unique per upload, so the ledger can hold it twice.<a class="ref" href="#s3">3</a></span></li>
+ <li><b>Not known</b><span class="t">Whether the parts of an abandoned upload are ever removed. No cleanup was found in the change.</span></li>
+</ul>
+</section>
+
+<!-- Evidence stays folded, and last, so opening it moves nothing above. Sources are text, not links to files: the page must still work after it is moved. -->
+<section>
+<details><summary>Files <span>9 · app +58 −35 · tests +316 −95 · docs +27</span></summary>
+<ul class="rows">
+ <li><b>Browser</b><span><code>upload/queue.ts</code> changed · <code>upload/split.ts</code> new</span></li>
+ <li><b>Server</b><span><code>uploads/ledger.py</code> new · <code>uploads/routes.py</code> changed</span></li>
+ <li><b>Tests, docs</b><span>four test files · <code>docs/uploads.md</code></span></li>
+</ul></details>
+<details><summary>Sources <span>3</span></summary>
+<ol class="rows">
+ <li id="s1"><b>1</b><span><code>upload/queue.ts:41</code><span class="t">the reconnect handler, before and after</span></span></li>
+ <li id="s2"><b>2</b><span><code>uploads/ledger.py:12</code><span class="t">a row is written after the checksum check; <code>missing()</code> reads the rows</span></span></li>
+ <li id="s3"><b>3</b><span><code>uploads/ledger.py:8</code><span class="t">the table has no unique key on upload and part</span></span></li>
+</ol></details>
+</section>
+<script>/* A source link opens the fold that holds it, also on a repeated click or on going back. Printing opens the folds and closes them again. */
+const unfold=id=>document.getElementById(id)?.closest('details')?.setAttribute('open','')
+addEventListener('click',e=>{const a=e.target.closest?.('a[href^="#"]');if(a)unfold(a.hash.slice(1))})
+addEventListener('hashchange',()=>unfold(location.hash.slice(1)));unfold(location.hash.slice(1))
+let shut=[]
+addEventListener('beforeprint',()=>{shut=[...document.querySelectorAll('details:not([open])')];shut.forEach(d=>d.open=true)})
+addEventListener('afterprint',()=>{shut.forEach(d=>d.open=false);shut=[]})</script>
+</body>
+</html>

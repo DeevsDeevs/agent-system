@@ -2,16 +2,23 @@
 // The tower skill's commands: the mechanics of Tower's roles, so the skill keeps only rules.
 // Plain Node, no dependencies; it calls hc. Usage: node tower.mjs (or tower.mjs help).
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { parseArgs } from "node:util";
 
 const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
   ask "<sentence>"        ask the person (task.ask); ask --clear takes it back
   title "<Name>"          name your task once (never over a name from the person or the Eye)
   spawn <role> [--on <machine>] [--cwd <dir>] [--agent "<command>"] "<brief>"
                           start a worker of your task and look at it once
-  wait [--timeout <s>]    wait for news from the task's workers (from Claude Code: in the background)
+  review <base> <new-folder> "<case and scope>" [--repo path] [--page-agent "<command>"]
+         [--review-agent "<command>"] [--browser <offline-wrapper> | --no-preview]
+         [--no-defaults] [--dry-run]
+                          local feature, base..HEAD. You review unless --review-agent is given.
+  wait [--pending t2,box/t3] [--timeout <s>]   watch working workers and outstanding assignments
+  finding "<short concrete evidence>"   optional provisional finding for the local lead, then continue review
   report "<sentence> <result file>"   a worker's report to its parent, else the task's lead
   handover [<address>] [--timeout <s>]   a new lead asks the earlier lead for its handover and waits for it
   tasks [<area> | <task id>]   the tasks now; with a task id, every terminal of that task`;
@@ -183,8 +190,22 @@ function cwdWhy(dir, remote) {
 async function spawnWorker(args) {
   const { opts, rest } = parse(args, ["--on", "--cwd", "--agent"]);
   if (rest.length !== 2) fail('spawn <role> [--on <machine>] [--cwd <dir>] [--agent "<command>"] "<brief>"', 2);
-  const [role, brief] = rest;
-  const m = me();
+  const spec = workerSpec(me(), rest[0], rest[1], opts);
+  const { name, cwd } = spec;
+  const r = hc(spec.argv);
+  if (r.code !== 0) fail(`not started: ${r.err || r.out}`);
+  let address;
+  try {
+    address = JSON.parse(r.out).address;
+  } catch {
+    fail(`started, but hc said: ${r.out}`);
+  }
+  if (opts.on && !address.includes("/")) address = `${opts.on}/${address}`;
+  const seen = await look(address);
+  console.log(`started ${address} (${name}) in ${cwd}${opts.on ? ` on ${opts.on}` : ""}: ${seen}`);
+}
+
+function workerSpec(m, role, brief, opts, extra = {}) {
   const task = needTask(m);
   if (!/^[a-z][a-z0-9-]*$/.test(role)) fail(`role "${role}": lowercase letters, digits and -, saying what the worker works on`, 2);
   const name = `${task}-${role}`;
@@ -194,152 +215,395 @@ async function spawnWorker(args) {
   const bad = cwdWhy(cwd, remote);
   if (bad) fail(`not started: ${bad}`, 2);
   const { argv, env } = workerArgv(opts.agent, remote);
-  const vars = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+  const vars = Object.entries({ ...env, ...extra }).map(([k, v]) => `${k}=${v}`);
   const ending = `\n\nWhen done or blocked, report with: ${SELF} report "<one plain sentence> <result file path>", then finish your turn. You are a worker on task ${task}; use the tower skill.`;
-  const r = hc(["run", "--bg", "--json", "--outlive-parent", "--label", `task.id=${task}`, "--label", "task.role=worker",
-    "--name", name, "--cwd", cwd, ...(remote ? ["--on", opts.on] : []), "--", ...(vars.length ? ["env", ...vars] : []), ...argv, `${brief.trim()}${ending}`]);
-  if (r.code !== 0) fail(`not started: ${r.err || r.out}`);
-  let address;
+  return { name, cwd, argv: ["run", "--bg", "--json", "--outlive-parent", "--label", `task.id=${task}`, "--label", "task.role=worker",
+    "--name", name, "--cwd", cwd, ...(remote ? ["--on", opts.on] : []), "--", ...(vars.length ? ["env", ...vars] : []), ...argv, `${brief.trim()}${ending}`] };
+}
+
+// ── review ──
+function revision(repo, ref) {
+  const r = spawnSync("git", ["-C", repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+    { encoding: "utf8", env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
+  const sha = r.stdout?.trim();
+  if (r.status !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) fail("review needs a local commit for " + ref, 2);
+  return sha;
+}
+
+function executable(path) {
   try {
-    address = JSON.parse(r.out).address;
-  } catch {
-    fail(`started, but hc said: ${r.out}`);
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch { return false; }
+}
+
+// A checkout must never supply its own worker command. Match both the project
+// label and the original lead folder, even when called inside a nested repo.
+function reviewDefaults(project, cwd) {
+  if (!project) return {};
+  const file = join(homedir(), ".config/agent-system/tower-review.json");
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return {};
+  const invalid = () => fail("Check the private tower-review.json or pass --no-defaults", 2);
+  const local = stat => stat.uid === process.getuid() && !(stat.mode & 0o022);
+  const dir = lstatSync(dirname(file));
+  if (!info.isFile() || !local(info) || info.size > 65536 || !dir.isDirectory() || !local(dir)) invalid();
+  let profiles;
+  try { profiles = JSON.parse(readFileSync(file, "utf8")); } catch { invalid(); }
+  const record = x => x && typeof x === "object" && !Array.isArray(x);
+  if (!record(profiles)) invalid();
+  if (!Object.hasOwn(profiles, project)) return {};
+  const profile = profiles[project];
+  if (!record(profile) || typeof profile.root !== "string" || !profile.root.startsWith("/") ||
+      Object.entries(profile).some(([k, v]) => !["root", "pageAgent", "browser"].includes(k) ||
+        typeof v !== "string" || !v.trim() || /[\x00-\x1f\x7f]/.test(v))) invalid();
+  return profile.root === cwd ? profile : {};
+}
+
+function reviewPlan(args) {
+  const string = { type: "string" };
+  const toggle = { type: "boolean" };
+  const { values, positionals, tokens } = parseArgs({ args, tokens: true, allowPositionals: true, options: {
+    repo: string, browser: string, "page-agent": string, "review-agent": string,
+    "no-preview": toggle, "no-defaults": toggle, "dry-run": toggle,
+  } });
+  if (values.browser && values["no-preview"]) fail("choose --browser or --no-preview", 2);
+  const flags = tokens.filter(t => t.kind === "option").map(t => t.name);
+  if (new Set(flags).size !== flags.length) fail("give each review flag once", 2);
+  if (positionals.length !== 3 || [...positionals, ...Object.values(values)].some(
+    v => typeof v === "string" && (!v.trim() || /[\x00-\x1f\x7f]/.test(v))))
+    fail('review <base> <new-folder> "<case and scope>" needs three nonempty, single-line arguments', 2);
+  const [ref, output, scenario] = positionals;
+  const m = me();
+  const id = m.labels["task.id"];
+  const leads = id && ls(`task.id=${id}`, "task.role=lead");
+  if (!id || !isAgent(m.t) || m.labels["task.role"] !== "lead" || m.labels["task.was"] || m.labels["task.ask"] ||
+      !["working", "idle"].includes(stateOf(m.t)) || leads.length !== 1 || leads[0].address !== m.address ||
+      m.t.address !== m.address || machineOf(m.address)) fail("review requires the current local task lead");
+  // Start under the same project rules as the lead, even from a nested checkout.
+  const cwd = realpathSync(m.t.cwd);
+  const here = realpathSync(".");
+  const repo = realpathSync(values.repo ?? ".");
+  const requested = resolve(output);
+  const out = join(realpathSync(dirname(requested)), basename(requested));
+  const within = (base, path) => path === base || path.startsWith(base + "/");
+  if (cwdWhy(cwd, false) || !within(cwd, here) || !within(here, repo) || !within(here, out) ||
+      out.split("/").includes(".git") || !existsSync(join(repo, ".git")))
+    fail("run inside your lead workspace with a Git checkout and a private output folder under the current directory", 2);
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR || process.env.GIT_WORK_TREE)
+    fail("run review without a Git directory override", 2);
+  if (lstatSync(out, { throwIfNoEntry: false })) fail("review folder already exists. Inspect the earlier run before launching again.", 2);
+  const base = revision(repo, ref);
+  const head = revision(repo, "HEAD");
+  if (base === head) fail("base and HEAD are identical", 2);
+  const profile = values["no-defaults"] ? {} : reviewDefaults(m.labels["task.project"], cwd);
+  const pageAgent = values["page-agent"] ?? profile.pageAgent;
+  const browser = values["no-preview"] ? null : values.browser ?? profile.browser;
+  if (browser && (!browser.startsWith("/") || !executable(browser)))
+    fail("--browser needs an absolute executable offline wrapper path", 2);
+  const tag = createHash("sha256").update(out).digest("hex").slice(0, 8);
+  const scope = `Inspect the committed change and necessary context at ${base}..${head} in ${repo}. Use both pinned revisions even if HEAD moves.\nShared case and scope: ${scenario}\nWork privately and offline. No project execution, tests, project edits, external actions, further delegation or reading the other worker's files.`;
+  const job = (role, agent, brief, env) => {
+    const configured = agent || process.env.TOWER_WORKER || process.env.TOWER_AGENT;
+    const program = !agent && configured && executable(configured) ? configured : configured?.trim().split(/\s+/)[0];
+    if (program?.includes("/") && !program.startsWith("/")) fail("use an absolute path for the worker command", 2);
+    const paths = program?.includes("/") ? [program] : (process.env.PATH ?? "").split(":")
+      .filter(dir => dir.startsWith("/")).map(dir => join(dir, program || ""));
+    if (!program || !paths.some(executable)) fail(`missing local ${role} command. Give --${role}-agent`, 2);
+    const folder = join(out, role);
+    const prompt = `${brief}\n${scope}\nWrite only under ${folder}. Save your handoff in ${join(folder, "answer.md")}. Report its absolute path.`;
+    return { role, folder, prompt, spec: workerSpec(m, role + "-" + tag, prompt, { cwd, agent }, env) };
+  };
+  const jobs = [job("page", pageAgent,
+    "Only the visual walkthrough. Use explain. Draw the shared example through state and owners. Save walkthrough.html in your folder with source citations. No verdict. " +
+      (browser ? "Use only the supplied offline CHROME_BIN for this page and inspect the final captures." : "Skip browser execution and mark the page unpreviewed.") +
+      " Hand back just its path, checks and material gaps.", browser ? { CHROME_BIN: browser } : {})];
+  if (values["review-agent"]) jobs.push(job("review", values["review-agent"],
+    "Own the written review only. Use validation-review. A parallel worker draws the walkthrough. Send one verified blocker early if found, then finish the review. Explain the intended change, then check design risks and give evidence, verdict, gaps and private drafts. Respect requests for one final reply. Leave the timeline on the page."));
+  // Show intent without recording the command, credentials or other arguments.
+  const page = {
+    agent: values["page-agent"] ? "flag" : profile.pageAgent ? "project" : "worker",
+    requestedModel: pageAgent?.match(/(?:^|\s)(?:--model|-m)(?:=|\s+)([\w./-]+)(?=\s|$)/)?.[1] ?? null,
+    preview: !browser ? "off" : values.browser ? "flag" : "project",
+  };
+  return { jobs, out, cwd, repo, base, head, scenario, page, dry: values["dry-run"] };
+}
+
+async function review(args) {
+  let plan;
+  try { plan = reviewPlan(args); }
+  catch (e) { fail("review preflight failed: " + e.message, 2); }
+  const { jobs, out, cwd, repo, base, head, scenario } = plan;
+  const receipt = { cwd, repo, base, head, scenario, page: plan.page, workers: jobs.map(j => j.spec.name), reviewer: jobs.length === 1 ? "lead" : "worker" };
+  if (plan.dry) {
+    console.log(JSON.stringify({ ...receipt, briefs: jobs.map(j => j.prompt) }, null, 2));
+    return;
   }
-  if (remote && !address.includes("/")) address = `${opts.on}/${address}`;
-  // Look at it once: a trust, sign-in or permission prompt stalls a new worker without a word.
-  const seen = await look(address);
-  console.log(`started ${address} (${name}) in ${cwd}${remote ? ` on ${opts.on}` : ""}: ${seen}`);
+  // An exclusive directory reserves this assignment even after an interrupted launch.
+  mkdirSync(out, { mode: 0o700 });
+  for (const job of jobs) mkdirSync(job.folder, { mode: 0o700 });
+  writeFileSync(join(out, "review.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  const started = [];
+  // Issue both hc runs before waiting for either agent to report readiness.
+  for (const { role, spec } of jobs) {
+    const r = hc(spec.argv);
+    let addr;
+    try { addr = JSON.parse(r.out).address; } catch {}
+    if (r.code !== 0 || typeof addr !== "string" || !/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(addr) || started.includes(addr)) {
+      console.error(`${role} start unconfirmed. Check hc ls for ${spec.name} before any retry.`);
+      process.exitCode = 1;
+      continue;
+    }
+    started.push(addr);
+    console.log(`${role} ${addr} (${spec.name})`);
+    writeFileSync(join(out, role + ".address"), addr + "\n", { flag: "wx", mode: 0o600 });
+  }
+  const statuses = await Promise.all(started.map(addr => look(addr, { quiet: true })));
+  const ready = started.filter((addr, i) => {
+    const status = statuses[i];
+    console.log(`${addr} ${status}`);
+    if (["working", "done", "idle"].includes(status)) return true;
+    console.error(`Check hc get ${addr} and inspect the terminal before continuing. Do not retry the launch.`);
+    process.exitCode = 1;
+    return false;
+  });
+  if (ready.length) console.log(`${SELF} wait --pending ${ready.join(",")}`);
 }
 
 // Blocked only when a second look says so too: a starting agy says "sign in required" for a moment.
-async function look(address, ms = Number(process.env.TOWER_LOOK_MS ?? 30000), again = Number(process.env.TOWER_RELOOK_MS ?? 4000)) {
+async function look(address, { quiet = false } = {}) {
+  const ms = Number(process.env.TOWER_LOOK_MS ?? 30000);
+  const again = Number(process.env.TOWER_RELOOK_MS ?? 4000);
   const until = Date.now() + ms;
   let blockedOnce = false;
   for (;;) {
     const t = get(address);
     const s = stateOf(t);
     if (!t || t.state !== "live") return `it has ended${t?.exit_code != null ? ` (exit ${t.exit_code})` : ""}; hc read ${address} shows why`;
-    if (s === "blocked" && blockedOnce) return `blocked: ${t.status?.msg || "on a prompt"}. Routine (trusting the folder you chose): answer it with hc keys; anything else: ask the person.\n${screen(address)}`;
+    if (s === "blocked" && blockedOnce) return quiet ? "blocked" : `blocked: ${t.status?.msg || "on a prompt"}. Routine (trusting the folder you chose): answer it with hc keys; anything else: ask the person.\n${screen(address)}`;
     if (s === "blocked") {
       blockedOnce = true;
       await sleep(again);
       continue;
     }
     if (s === "working" || s === "done" || s === "idle") return s;
-    if (Date.now() > until) return `no agent status after ${Math.round(ms / 1000)} s: it may wait on a prompt.\n${screen(address)}`;
+    if (Date.now() > until) return quiet ? "unknown" : `no agent status after ${Math.round(ms / 1000)} s: it may wait on a prompt.\n${screen(address)}`;
     await sleep(2000);
   }
 }
 const screen = (address) => hc(["read", address, "--lines", "12"]).out.replace(/\n+$/, "").split("\n").map((l) => `  | ${l}`).join("\n");
 
 // ── wait ──
-// The task's workers, ended ones too, from hc ls alone (an earlier lead is not one, though hc lists
-// it): an hc get or hc wait by a worker's parent marks its news seen, and hc then drops its own note
-// to the parent about that worker being stuck or gone.
+// hc get and hc wait mark a child's news seen. Use only labelled lists to find the
+// task's workers and exclude former leads. Never treat a failed list as empty.
 function workers(task, self) {
-  const earlier = new Set(lsAll(`task.id=${task}`, "task.was=lead").map((t) => t.address));
-  return lsAll(`task.id=${task}`, "task.role=worker").filter((t) => t.address !== self && !earlier.has(t.address));
+  const list = (label) => {
+    const rows = json(["ls", "--all", "--label", `task.id=${task}`, "--label", label])?.terminals;
+    if (!Array.isArray(rows) || rows.some((t) => typeof t?.address !== "string" || !/^(?:[^/,\s-][^/,\s]*\/)?t[1-9][a-z0-9]*$/.test(t.address)
+      || !["live", "finished"].includes(t.state)
+      || (t.status != null && !["idle", "done", "working", "blocked", "error"].includes(t.status))))
+      fail(`hc ls ${label} failed or unreadable; worker state unknown. Check the task and connections.`);
+    return rows;
+  };
+  const earlier = new Set(list("task.was=lead").map((t) => t.address));
+  return list("task.role=worker").filter((t) => t.address !== self && !earlier.has(t.address));
 }
-const line = (t) => `${t.address}${t.name ? ` (${t.name})` : ""}: ${t.state !== "live" ? "ended" : stateOf(t) ?? "starting"}`;
-// What the last wait saw, per caller: which workers were live, and which were stuck (blocked or in
-// error) and said so as news, in which turn. A worker that ended since, or that is stuck and was not
-// said so in this turn, is news.
-const seenFile = (address) => join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "tower", `wait-${address.replace(/\W/g, "_")}.json`);
-function readSeen(address) {
-  try {
-    return JSON.parse(readFileSync(seenFile(address), "utf8"));
-  } catch {
-    return {};
-  }
-}
+
+const CHECK_MS = 10 * 60 * 1000;
+const SMALL = 12; // Keep ordinary just-sent waits, without a process per old assignment.
 const stuck = (s) => s === "blocked" || s === "error";
-const told = (seen, t) => Boolean(seen[t.address]?.told) && seen[t.address].turn === (t.turn ?? 0);
-function saveSeen(address, list, seen, said) {
-  const file = seenFile(address);
-  // hc's turn goes up when a worker leaves working, so a stuck one that works and sticks again is news again.
-  const entry = (t) => ({ state: t.state, turn: t.turn ?? 0, told: said.has(t.address) || (stuck(stateOf(t)) && told(seen, t)) });
+const labelOf = (t) => `${t.address}${t.name ? ` (${t.name})` : ""}`;
+const wordOf = (t) => t.state !== "live" ? "ended" : t.status ?? "no status";
+const stuckLine = (t, word) => `${labelOf(t)}: ${word} (hc read ${t.address}; a routine prompt: hc keys; else ask the person)`;
+const seenFile = (address) => join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "tower", `wait-${address.replace(/\W/g, "_")}.json`);
+function readSeen(file, task) {
   try {
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, JSON.stringify(Object.fromEntries(list.map((t) => [t.address, entry(t)]))));
-  } catch {}
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    if (!state.task) return { workers: state }; // Previous format.
+    if (state.task === task) return state;
+  } catch (e) {
+    if (e.code !== "ENOENT") fail("cannot read Tower wait state; check prior worker news before waiting");
+  }
+  return { workers: {} };
 }
-const stuckLine = (t, word = stateOf(t)) => `${t.address}${t.name ? ` (${t.name})` : ""}: ${word} (hc read ${t.address}; a routine prompt: hc keys; else ask the person)`;
-const newsNow = (seen, t) => {
-  if (t.state !== "live") return seen[t.address]?.state === "live" ? `${t.address}${t.name ? ` (${t.name})` : ""} has ended since your last wait; hc read ${t.address} shows why` : null;
-  return stuck(stateOf(t)) && !told(seen, t) ? stuckLine(t) : null;
-};
 
 async function wait(args) {
-  const { opts } = parse(args, ["--timeout"]);
+  const { opts, rest } = parse(args, ["--timeout", "--pending"]);
+  if (rest.length || args.filter((a) => a === "--pending").length > 1) fail("wait [--pending t2,box/t3] [--timeout <s>]", 2);
   const m = me();
   const task = needTask(m);
-  // From Claude Code the wait runs in the background and comes back with news or after an hour;
-  // elsewhere it checks in under the tool's two minutes.
+  if (m.t.address !== m.address || m.labels["task.role"] !== "lead" || m.labels["task.was"] === "lead" || m.labels["task.id"] !== task)
+    fail("only the current task lead can wait", 2);
   const limit = seconds(opts.timeout, process.env.CLAUDECODE ? 3600 : 100);
-  const deadline = Date.now() + limit * 1000;
-  const seen = readSeen(m.address);
+  const file = seenFile(m.address);
+  const { workers: seen, checkAt } = readSeen(file, task);
+  const start = Date.now();
+  const check = Math.min(checkAt || Infinity, start + CHECK_MS);
+  const deadline = Math.min(check, start + limit * 1000);
   const all = workers(task, m.address);
-  const said = new Set();
-  const finish = (head) => {
-    endChildren();
-    const now = workers(task, m.address);
-    saveSeen(m.address, now, seen, said);
-    const shown = now.filter((t) => t.state === "live" || seen[t.address]?.state === "live");
-    console.log(`${head}\nworkers now:\n${shown.length ? shown.map(line).join("\n") : "none live"}`);
+  const requested = new Set(opts.pending?.split(","));
+  const addresses = new Set(all.map((t) => t.address));
+  const unknown = [...requested].find((address) => !addresses.has(address));
+
+  const live = all.filter((t) => t.state === "live");
+  const small = !requested.size && live.length <= SMALL;
+  const ambiguous = !requested.size && !small && live.some((t) => !stuck(t.status) && t.status !== "working");
+  const watching = (t) => t.state === "live" && !stuck(t.status) && (small || t.status === "working" || requested.has(t.address));
+  const armed = live.filter(watching);
+  const prior = new Set(Object.keys(seen).filter((a) => seen[a].state === "live"));
+  for (const t of live) prior.add(t.address);
+  const told = (t) => {
+    const old = seen[t.address];
+    return old && old.turn === t.turn && (old.told === true || old.told === t.status);
   };
-  const at = all.filter((t) => newsNow(seen, t));
-  if (at.length) {
-    for (const t of at) said.add(t.address);
-    return finish(at.map((t) => newsNow(seen, t)).join("\n"));
+  const news = (t) => t.state === "live" ? stuck(t.status) && !told(t) : prior.has(t.address);
+  // Recheck the whole roster on wake. A second worker may have changed while
+  // the first was answering, even if it wasn't in --pending.
+  let waiting = false;
+  let timedOut = false;
+  function finish(head, event) {
+    endChildren();
+    if (head) console.log(head);
+    const now = waiting ? workers(task, m.address) : all;
+    if (waiting && !head) {
+      const visible = new Set(now.map((t) => t.address));
+      const idle = small && !now.some((t) => t.status === "working") && [...prior].every((a) => visible.has(a));
+      console.log(idle ? "none of the task's workers is working" : "no newer turn confirmed; verify messages and result files for pending assignments");
+    }
+    const entries = {};
+    const lines = [];
+    const counts = new Map();
+    const active = now.some((t) => watching(t) && (timedOut || requested.has(t.address) || !t.status || t.status === "working"));
+    const time = Date.now();
+    const due = active && time >= check;
+    for (const t of now) {
+      const a = t.address;
+      const fresh = news(t);
+      prior.delete(a);
+      const word = wordOf(t);
+      const observed = event?.address === a ? event.word : null;
+      if (fresh && observed !== word) console.log(word === "ended"
+        ? `${labelOf(t)} has ended since your last wait; hc read ${a} shows why` : stuckLine(t, word));
+      entries[a] = { state: t.state, turn: t.turn, told: stuck(word) ? word : stuck(observed) ? observed : false };
+      if (fresh || requested.has(a) || word === "working" || (small && t.state === "live"))
+        lines.push(`${labelOf(t)}: ${word}` + (due && watching(t) ? ` (turn ${t.turn ?? "?"})` : ""));
+      else counts.set(word, (counts.get(word) ?? 0) + 1);
+    }
+    if (event?.word === "ended") prior.delete(event.address);
+    if (prior.size) {
+      const missing = [...prior].slice(0, 3).join(", ") + (prior.size > 3 ? ` and ${prior.size - 3} more` : "");
+      console.log(`Missing from hc ls: ${missing}. State unknown; verify the task and connections.`);
+    }
+    if (counts.size) lines.push("other workers: " + [...counts].map(([word, n]) => `${n} ${word}`).join(", "));
+    console.log(`workers now:\n${lines.join("\n") || "none visible"}`);
+    if (ambiguous) console.log("Assignments unclear. Use wait --pending t2,box/t3 with your outstanding addresses, including just-sent work. Verify reports before concluding.");
+    if (due) console.log("10-minute progress check: compare worker turns and results. Inspect stalled work and reassess before waiting.");
+    try {
+      mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+      const next = due ? time + CHECK_MS : check;
+      writeFileSync(file, JSON.stringify({ task, workers: entries, checkAt: active ? next : null }), { mode: 0o600 });
+    } catch { fail("cannot save Tower wait state; check worker news and progress manually"); }
   }
-  // Never on a stuck worker: its hc wait would answer at once and mark the news seen (see workers).
-  const armed = all.filter((t) => t.state === "live" && !stuck(stateOf(t)));
-  if (!armed.length) return finish(all.some((t) => t.state === "live") ? "none of the task's workers is working" : "the task has no live workers");
+
+  if (unknown !== undefined) {
+    process.exitCode = 2;
+    console.error(`--pending needs exact workers in this task, excluding earlier leads. Unknown: ${unknown || "(empty)"}. Check membership and connectivity.`);
+    return finish();
+  }
+  if (all.some(news)) return finish();
+  if (!armed.length) return finish(ambiguous ? null : live.length ? "none of the task's workers is working" : "no live workers visible; verify reports and connections");
+  if (Date.now() >= deadline) return finish();
 
   const once = (t) => new Promise((done) => {
     const left = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
-    const p = spawn("hc", ["wait", t.address, "--json", "--timeout", String(Math.min(600, left))], { stdio: ["ignore", "pipe", "ignore"] });
+    const p = spawn("hc", ["wait", t.address, "--json", "--timeout", String(left)], { stdio: ["ignore", "pipe", "ignore"] });
     running.add(p);
     let out = "";
     p.stdout.on("data", (d) => (out += d));
-    p.on("close", () => {
+    p.on("error", () => done({ t }));
+    p.on("close", (code) => {
       running.delete(p);
       let r = null;
       try {
-        r = JSON.parse(out);
+        if (code === 0) r = JSON.parse(out);
       } catch {}
       done({ t, r });
     });
   });
-  // One wait per live worker. A worker not working when this began answers at once unless a send
-  // started a turn in it (hc waits for that turn): an answer with no newer turn is no news.
-  const busy = (t) => t.status == null || t.status === "working";
+  waiting = true;
   const pending = new Map(armed.map((t) => [t.address, once(t)]));
-  let news = null;
-  let timedOut = false;
-  while (!news && pending.size) {
-    const got = await Promise.race(pending.values());
-    pending.delete(got.t.address);
-    const reason = got.r?.reason;
-    if (reason === "timeout") {
-      if (Date.now() < deadline) pending.set(got.t.address, once(got.t));
-      else {
-        timedOut = true;
-        break;
-      }
-    } else if (reason === "status" && !busy(got.t) && (got.r.turn ?? 0) <= (got.t.turn ?? 0)) continue;
-    else news = got;
+  const wake = new Promise((done) => setTimeout(done, Math.max(1, deadline - Date.now())).unref());
+  while (pending.size) {
+    const got = await Promise.race([wake, ...pending.values()]);
+    if (!got) { timedOut = true; break; }
+    const { t, r } = got;
+    pending.delete(t.address);
+    const reason = r?.terminal != null && r.terminal !== t.address ? null : r?.reason;
+    if (reason === "timeout") { timedOut = true; continue; }
+    if (reason === "message") return finish(`a message reached you${r.from ? ` from ${r.from}` : ""}: read it`);
+    if (reason === "exit") return finish(`${labelOf(t)} has ended${r.exit_code != null ? ` (exit ${r.exit_code})` : ""}; hc read ${t.address} shows why`, { address: t.address, word: "ended" });
+    if (reason === "status" && stuck(r.status)) return finish(stuckLine(t, r.status), { address: t.address, word: r.status });
+    if (reason !== "status" || !["idle", "done"].includes(r.status)) {
+      process.exitCode = 1;
+      return finish(`hc wait ${t.address} failed or returned unknown state. Check the terminal and connection before proceeding.`);
+    }
+    // A just-sent idle or done worker can still show the previous turn.
+    if (t.status !== "working" && !(r.turn > t.turn)) continue;
+    return finish(`${labelOf(t)}: ${r.status}`);
   }
-  if (!news) return finish(timedOut ? `no news in ${limit} s; wait again` : "none of the task's workers is working");
-  const { t, r } = news;
-  if (r?.reason === "message") return finish(`a message reached you${r.from ? ` from ${r.from}` : ""}: read it`);
-  if (r?.reason === "exit" || !r) return finish(`${t.address}${t.name ? ` (${t.name})` : ""} has ended${r?.exit_code != null ? ` (exit ${r.exit_code})` : ""}; hc read ${t.address} shows why`);
-  const word = r.status ?? null;
-  if (stuck(word)) {
-    said.add(t.address);
-    return finish(stuckLine(t, word));
+  if (timedOut) return finish(`no news in ${(deadline - start) / 1000} s; check reports and worker progress. Wait only for outstanding assignments.`);
+  finish();
+}
+
+// ── finding ──
+// Some local cores omit foreground. Inspect only the terminal process and its foreground group leader.
+function psProcess(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const r = spawnSync("ps", ["-p", String(pid), "-o", "pid=,pgid=,tpgid=,tty=,stat=,comm="], { encoding: "utf8", timeout: 1000 });
+  if (r.status !== 0) return null;
+  const [id, pgid, tpgid, tty, stat, comm, extra] = r.stdout.trim().split(/\s+/);
+  if (id !== String(pid) || !comm || extra || !/^[1-9]\d*$/.test(pgid) || !/^[1-9]\d*$/.test(tpgid) ||
+      !/^[a-zA-Z0-9][\w./-]*$/.test(tty) || !/^[RSIDU]/.test(stat)) return null;
+  return { pgid: Number(pgid), tpgid: Number(tpgid), tty, comm: basename(comm) };
+}
+function foregroundAgent(t) {
+  const app = t.status?.app === "claude-code" ? "claude" : t.status?.app;
+  if (!["claude", "codex", "agy", "pi"].includes(app)) return false;
+  if ("foreground" in t) {
+    const [exe, script] = t.foreground?.argv ?? [];
+    const program = basename(exe ?? "");
+    return (program === "node" ? basename(script ?? "").replace(/\.js$/, "") : program) === app;
   }
-  finish(`${t.address}${t.name ? ` (${t.name})` : ""}: ${word ?? "starting"}`);
+  if (!["linux", "darwin"].includes(process.platform)) return false;
+  const root = psProcess(t.pid);
+  const fg = root && psProcess(root.tpgid);
+  return fg && fg.tty === root.tty && fg.pgid === root.tpgid && fg.tpgid === root.tpgid && fg.comm === app;
+}
+
+// No parent fallback. Recheck the selected lead's labels and foreground before the guarded send.
+function finding(args) {
+  if (args.length !== 1 || !args[0].trim() || /[\x00-\x1f\x7f]/.test(args[0])) fail('finding "<short concrete evidence>"', 2);
+  const local = /^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/;
+  if (!local.test(process.env.HC_TERMINAL_ID)) fail("finding not sent: need a local hc worker");
+  const m = me();
+  const task = m.labels["task.id"];
+  if (!task || !isAgent(m.t) || m.t.address !== m.address || m.labels["task.role"] !== "worker" || m.labels["task.was"] != null)
+    fail("finding not sent: only a live worker with a task.id label can send one");
+
+  const leads = ls(`task.id=${task}`, "task.role=lead");
+  const to = leads.length === 1 && leads[0]?.address;
+  if (!local.test(to) || to === m.address) fail("finding not sent: no unique local lead for this task");
+  const t = get(to);
+  const labels = t?.labels;
+  const state = stateOf(t);
+  if (!isAgent(t) || t.address !== to || labels?.["task.id"] !== task || labels["task.role"] !== "lead" ||
+      labels["task.was"] != null || labels["task.ask"] || !["working", "idle"].includes(state) ||
+      !foregroundAgent(t))
+    fail(`finding not sent: cannot verify ${to} as this task's working or idle foreground lead`);
+
+  const r = hc(["send", "--if", state, "--", to, `Provisional finding (review continues): ${args[0].trim()}`]);
+  if (r.code !== 0) fail(`finding to ${to} unconfirmed: ${r.err || r.out || "hc send failed"}. Continue review and report when done.`);
+  console.log(`Provisional finding submitted to ${to}. Receipt unconfirmed. Continue review and report when done.`);
 }
 
 // ── report ──
@@ -488,7 +752,7 @@ function tasks(args) {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const run = { ask, title, spawn: spawnWorker, wait, report, handover, tasks }[cmd];
+const run = { ask, title, spawn: spawnWorker, review, wait, finding, report, handover, tasks }[cmd];
 if (!run) {
   console.log(USAGE);
   process.exit(cmd && cmd !== "help" ? 2 : 0);

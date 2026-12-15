@@ -31,11 +31,15 @@ if (cmd === "get") {
     const seen = readFileSync(join(dir, "calls.log"), "utf8").split("\n").filter((l) => l === JSON.stringify(argv)).length;
     t.status = t.statuses[Math.min(seen, t.statuses.length) - 1];
   }
-  out(t);
+  out({ ...t, ...t.atGet });
 } else if (cmd === "ls") {
+  if (argv.includes(process.env.FAKE_LS_FAIL)) process.exit(1);
+  // A different worker can block or exit while the lead waits for the first.
+  const after = process.env.FAKE_LS_AFTER && readFileSync(join(dir, "calls.log"), "utf8").includes('["wait",');
+  const rows = after ? JSON.parse(process.env.FAKE_LS_AFTER) : terms;
   const want = flags("--label").map((l) => l.split("="));
   const all = argv.includes("--all");
-  const live = terms.filter((t) => (all || t.state === "live") && want.every(([k, v]) => (t.labels ?? {})[k] === v));
+  const live = rows.filter((t) => (all || t.state === "live") && want.every(([k, v]) => (t.labels ?? {})[k] === v));
   // hc ls carries no labels, and its status is a word.
   out({ terminals: live.map((t) => ({ address: t.address, name: t.name, state: t.state, status: t.status?.state ?? null, turn: t.turn ?? 0 })) });
 } else if (cmd === "wait") {
@@ -50,7 +54,17 @@ if (cmd === "get") {
   } else out(one);
 } else if (cmd === "run") {
   const on = flags("--on")[0];
-  out({ address: on ? `${on}/t50` : "t50", name: flags("--name")[0], state: "live" });
+  const count = readFileSync(join(dir, "calls.log"), "utf8").split("\n").filter(l => l.startsWith('["run",')).length;
+  const result = JSON.parse(process.env.FAKE_RUN_RESULTS || '["t50"]')[count - 1];
+  if (result === null) process.exit(1);
+  out({ address: on ? `${on}/${result}` : result, name: flags("--name")[0], state: "live" });
+} else if (cmd === "send" && argv[1] === "--if") {
+  const t = terms.find((x) => x.address === argv[4]);
+  if (argv[3] !== "--" || (t?.atSend ?? t?.status?.state) !== argv[2]) {
+    process.stderr.write("status mismatch\n");
+    process.exit(1);
+  }
+  out({ ok: true });
 } else if (cmd === "label" || cmd === "send") out({ ok: true });
 else if (cmd === "read") process.stdout.write(`screen of ${argv[1]}\n`);
 else process.exit(64);

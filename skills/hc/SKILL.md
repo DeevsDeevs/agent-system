@@ -1,61 +1,53 @@
 ---
 name: hc
-description: "Run work through herdr-core (hc): servers, builds, test suites, CI watches and anything slow; commands and files on other machines; another agent or model (Claude Code, Codex, pi) as a peer; messages between agent sessions. Use whenever $HC_TERMINAL_ID is set and work would block your shell, outlive your turn, or leave this machine."
+description: "Use Herdr terminals for slow or persistent jobs, background servers, CI watches and parallel commands. Use when asked to keep work running after disconnect, work on another machine’s files, run a remote command or launch, message or wait for one local or remote agent."
 ---
 
 # hc
 
-You run in an hc terminal (`$HC_TERMINAL_ID` is your address). The person watches every hc
-terminal in the Herdr app and can take any of them over. Full manual: `hc --skill`; read
-it before anything not covered here.
+An assigned Tower role follows `tower` for worker coordination and reports.
+For several agents outside Tower use `hc-flow`. See [peers.md](peers.md) for
+one agent, including an existing remote peer, and [remote.md](remote.md)
+for another machine’s commands and files. `$HC_TERMINAL_ID` is your own address.
 
-## What goes where
+Never start, stop, restart or update the user's core from an agent shell.
+Where auto-start is forbidden, confirm it's running independently. Even `hc ls`
+can wake it. Check installed behavior with `hc --skill` and `hc <command> --help`.
 
-| Work | Use |
-|---|---|
-| A sub-task inside your turn: research, a review pass | your own subagents, if your harness has them |
-| Several agents, a pipeline or panel of them, or agents on another harness or machine | the `hc-flow` skill (by hand or `flow.mjs`) |
-| A server, build, test suite, CI watch, anything slow | `hc run --bg`, then `hc wait` |
-| Another agent or model as a peer you or the person can steer | `hc run --bg <agent>` (see `peers.md`) |
-| A command or file on another machine | `hc exec` / `hc file` / `hc run --on` (see `remote.md`) |
-| Talking to another agent's session | `hc send`, `hc wait`, `hc read` |
+## Run and keep working
 
-Never `&`, `nohup`, `setsid`, `disown`, or a foreground `sleep` to wait: hc keeps the
-process visible, outlives your turn, and `hc wait` returns the moment it's done.
-
-## Recipes
+Use `hc run --bg --json` for slow work. Add `--outlive-parent` when the job
+must survive the parent program’s exit.
 
 ```sh
-# slow command: you stay free while it runs
-hc run --bg --rm --no-notify --name build cargo build --release
-hc wait build                       # exit code; --rm removes it after
-
-# server: start, wait until ready, use it, stop it
-hc run --bg --name web --cwd app bun dev
-hc wait web --output "ready"        # matches output printed after the wait starts
-hc read web --lines 50
-hc kill web; hc rm web
-
-# several at once
-hc run --bg --name unit cargo test
-hc run --bg --name lint cargo clippy --all-targets
-hc wait --children any              # next one to finish; repeat or use --children all
+hc run --bg --json --outlive-parent --name build -- cargo build
 ```
 
-- `hc wait` times out after 180 s by default: that's a check-in, not a failure; wait again.
-- `hc run` without `--bg` streams output and returns after 180 s with `[hc] still running
-  as tN`: wait on that address, don't start it twice.
-- Clean up what you started (`hc kill`, `hc rm`). `hc ls` shows the person's other work
-  too: never touch terminals you didn't start.
+Save the returned `address` including any machine prefix. Names can be reused.
+Start parallel jobs before waiting. Bind `hc_job` to the specific job’s saved
+address in each fresh shell. `${hc_job:?}` stops on missing input.
 
-## Gotchas
+- For a server check earlier output with `hc read --lines 40 -- "${hc_job:?}"`.
+  `hc wait --output ready -- "${hc_job:?}"` matches only **new** output.
+  Recheck on timeout. Watch for exit, block or error. Report the address and
+  readiness evidence. Leave requested services running.
+- `--keep` recovers a lost terminal using a resume command or a shell. Normal
+  exits stay final. Never detach with `&`, `nohup`, `disown` or `setsid`.
 
-- Never `hc server stop`, and never restart the core: every terminal on it dies.
-- Starting `hc` when no core is running starts one with your shell's environment, and
-  every later terminal inherits it. On the person's own machine, check `hc ls` works
-  before running anything else.
-- From inside an hc terminal, `hc run` children end when you end; add `--outlive-parent`
-  for something that must keep running.
-- `hc send` wraps the text as a message, so `/compact` or any slash command arrives as
-  chat. Type it as keys: `hc keys <t> / c o m p a c t`, then `hc keys <t> enter`.
-- Codex under hc needs `--no-daemon`.
+## Collect
+
+Run `hc wait --json -- "${hc_job:?}"` **one wait at a time, one per tool call**.
+End the call to receive messages. No sleeps, polls or wait loops.
+Set `--timeout` below the tool's deadline.
+
+| Observed | Next step |
+|---|---|
+| `reason: message` | Allow for late input. Handle it and check outstanding results before waiting again. |
+| `reason: timeout` (default 180 s) | Check-in. Wait again in a new call only if still pending. |
+| Foreground `run` says still running (124) | Wait on its address. |
+| Uncertain launch or registry save failure | Check `hc ls --all` and actual effects. Never retry an uncertain launch or fall back to a name. |
+| Program ended | Check `exit_code` or `signal`. Get output with `hc read --lines 40 -- "${hc_job:?}"`. |
+
+Clean up only your own jobs once their results are accepted. If still running
+and safe to stop, use `hc kill -- "${hc_job:?}"`. Once finished, use
+`hc rm -- "${hc_job:?}"`. `--rm` discards output. `--no-notify` suppresses notes.
