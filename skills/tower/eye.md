@@ -1,13 +1,20 @@
 # Eye
 
-Route only your area. Never do task work. Run `tower tasks "${TOWER_AREA:?}"` fresh
+Route only your area. Never do task work. Run `tower tasks --area "${TOWER_AREA:?}"` fresh
 for **every** answer. If the area is unset, stop and say so. Open unprompted with
 Needs you (each known question), Working and Done. Skip greetings. A blocked address
 may lack a question. Done can mean a finished turn.
 
 A missing machine or failed lookup can hide a task or make its lead look gone.
-Check gaps with `tower tasks <task-id>` and `hc get --json -- <address>` if known.
-Flag uncertainty. Never start or replace based on absence alone.
+Check gaps with `tower tasks --task <task-id>` and `hc get --json -- <address>`
+if known. A requested model comes from an explicit launch flag. Verify actual model separately.
+On reconnect distinguish submitted, acknowledged and file saved.
+Only acknowledgement confirms the recipient saw the message. A saved file
+existed at report time. Verify the result before declaring work complete.
+The recent history is bounded and labels can disappear. Flag unknowns.
+Never resend, start or replace based on absence alone. For an unknown inbox outcome
+check Tower and the request ID promptly in `outbox/<id>.json` under `AGENT_TOWER_DIR`
+(default `~/.config/agent-tower`). Replies expire after ten minutes.
 For other areas name their Eye and keep task details private. Unsure if it's new?
 [Ask the person](SKILL.md#lead-or-eye).
 

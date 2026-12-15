@@ -112,8 +112,7 @@ test("finding: one guarded attempt on status change, one line required", () => {
   for (const args of [[], [" "], ["a\nb"], ["a", "b"]]) assert.equal(run(["finding", ...args], { terms }).code, 2);
 });
 
-// Whom a worker reports to: its parent if that runs an agent and is neither a shell nor a replaced
-// lead, else the task's lead, else a parent hc can't read; never a shell or an ended terminal.
+// A verified parent wins. A missing parent is never a license for blind input.
 test("report: the right recipient, or no one", () => {
   const cases = [
     ["parent a live lead", [me("t1"), lead("t1"), lead()], "t1"],
@@ -126,15 +125,20 @@ test("report: the right recipient, or no one", () => {
     ["parent's agent exited, another lead", [me("t1"), lead("t1", { status: null }), lead()], "t4"],
     ["no parent", [me(null), lead()], "t4"],
     ["no parent, no lead", [me(null)], null],
-    ["parent unreadable, no lead found", [me("mac/t1")], "mac/t1"],
+    ["parent unreadable, no lead found", [me("mac/t1")], null],
     ["parent unreadable, a lead found", [me("mac/t1"), lead()], "t4"],
   ];
   for (const [name, terms, want] of cases) {
-    const r = run(["report", "Done: the gate is fixed. /made/up/tasks/gate-k1/result.md"], { terms });
-    assert.equal(r.code, 0, `${name}: ${r.err}`);
-    assert.deepEqual(r.sent.map((c) => c[1]), want ? [want] : [], name);
-    if (want) assert.equal(r.sent[0][2], "Done: the gate is fixed. /made/up/tasks/gate-k1/result.md");
-    else assert.match(r.out, /no one to report to/, `${name}: says so`);
+    for (const [i,t] of terms.entries()) {
+      t.created_ms = i + 1;
+      if (t.status) t.status = agent("working");
+      t.foreground = { argv: ["claude"] };
+    }
+    const r = run(["report", "Review ready."], { terms });
+    assert.equal(r.code, want ? 0 : 1, `${name}: ${r.err}`);
+    assert.deepEqual(r.sent.map((c) => c[4]), want ? [want] : [], name);
+    if (want) assert.match(r.sent[0][5], /^Review ready\.\n\n\[Tower receipt/);
+    else assert.match(r.err, /unsent/, name);
   }
   assert.equal(run(["report"], { terms: [me(null), lead()] }).code, 2, "nothing to say: usage");
 });
@@ -180,7 +184,7 @@ test("spawn: labels, name, folder, agent command, brief ending", () => {
   const env = { TOWER_WORKER: workerScript };
   const runOf = (r) => r.calls.find((c) => c[0] === "run");
   const argvOf = (r) => runOf(r).slice(runOf(r).indexOf("--") + 1);
-  const ENDING = "\n\nWhen done or blocked, report with: node ~/.agents/skills/tower/tower.mjs report \"<one plain sentence> <result file path>\", then finish your turn. You are a worker on task k1; use the tower skill.";
+  const ENDING = "\n\nOn reading run node ~/.agents/skills/tower/tower.mjs ack. When done or blocked run node ~/.agents/skills/tower/tower.mjs report --result <file> \"<one plain sentence>\" (omit --result if no file), then finish your turn. You are a worker on task k1; use the tower skill.";
   // Here: the script itself, in the lead's folder; the worker gets it in its env to spawn the same way.
   const a = run(["spawn", "api-review", "Review the gate API."], { terms, env });
   assert.equal(a.code, 0, a.err);
@@ -433,20 +437,26 @@ test("wait: its hc waits end with it on SIGTERM", async () => {
 });
 
 test("handover: asks the earlier lead it is given, else the newest, and waits a bounded time", () => {
-  const old = (address, state, was = true) => term(address, { status: agent(state), labels: { "task.role": was ? "worker" : "lead", ...(was ? { "task.was": "lead" } : {}) } });
+  const old = (address, state, was = true) => term(address, { status: agent(state), created_ms: 10,
+    turn: 1, pid: 44, foreground: { argv: ["claude"] }, labels: { "task.role": was ? "worker" : "lead", ...(was ? { "task.was": "lead" } : {}) } });
   const answered = { "t6": { ended: false, reason: "message", from: "t6" } };
   const r = run(["handover"], { terms: [lead("t9"), old("t3", "idle"), old("t6", "idle")], waits: answered });
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.sent.map((c) => c[1]), ["t6"], "the newest earlier lead, not the oldest");
+  assert.deepEqual(r.sent.map((c) => c.at(-2)), ["t6"], "the newest earlier lead, not the oldest");
   // hc's count: t98, t9b, t9z, t100.
-  const newest = (addresses) => run(["handover"], { terms: [lead("t9"), ...addresses.map((x) => old(x, "idle"))] }).sent.map((c) => c[1]);
+  const newest = (addresses) => run(["handover"], { terms: [lead("t9"), ...addresses.map((x) => old(x, "idle"))] }).sent.map((c) => c.at(-2));
   assert.deepEqual([newest(["t9b", "t98"]), newest(["t100", "t9z"])], [["t9b"], ["t100"]]);
-  assert.match(r.sent[0][2], /^A new lead, t9, leads this task now\. Save a chain link .* hc send t9 one message: the chain's name and your open question/);
-  assert.match(r.sent[0][2], /One duty stays: pass every worker's report that reaches you on to t9 unchanged/);
+  assert.deepEqual(r.sent[0].slice(0, 5), ["send", "--if", "idle", "--", "t6"]);
+  assert.match(r.sent[0].at(-1), /^A new lead, t9, leads this task now\. Save a chain link .* relay t9 "<chain, branch and open question/);
+  assert.match(r.sent[0].at(-1), /incoming worker reports unchanged/);
   assert.match(r.out, /a message reached you from t6: read it, and load the chain it names/);
-  // The address the first message gives wins, labelled yet or not.
-  const given = run(["handover", "t3"], { terms: [lead("t9"), old("t3", "idle", false), old("t6", "idle")] });
-  assert.deepEqual(given.sent.map((c) => c[1]), ["t3"]);
+  const twoLeads = run(["handover", "t3"], { terms: [lead("t9"), old("t3", "idle", false), old("t6", "idle")] });
+  assert.deepEqual(twoLeads.sent, []);
+  const given = run(["handover", "t3"], { terms: [lead("t9"), old("t3", "idle"), old("t6", "idle")] });
+  assert.deepEqual(given.sent.map((c) => c.at(-2)), ["t3"]);
+  const unrelated = run(["handover"], { terms: [lead("t9"), old("t6", "idle")],
+    waits: { t6: { ended: false, reason: "message", from: "t5" } } });
+  assert.match(unrelated.out, /Handover unconfirmed/);
   assert.match(given.out, /it finished its turn/);
   const silent = run(["handover", "t3", "--timeout", "1"], { terms: [lead("t9"), old("t3", "working")], waits: { "t3": { ended: false, reason: "timeout" } } });
   assert.match(silent.out, /no answer in 1 s: go on from the task's terminals \(node ~\/\.agents\/skills\/tower\/tower\.mjs tasks k1\)/);
@@ -476,10 +486,11 @@ test("tasks: what needs the person, what works, what is done; an area by the lis
   assert.equal(r.out, "Needs you\n  a1 · Gate fix · lead t1 idle · asks: Paint it green?\n  a5 · Barn paint · its lead has ended · 1 workers live, 1 working: t10\n"
     + "Working\n  a2 · Shed roof · lead t2 idle · 1 more, 1 working\nDone\n  a3 · Fence count · lead t4 done\n  a4 · Pond pump · lead t7 done\n");
   const work = run(["tasks", "work"], { terms, env: { TOWER_CONFIG: config } });
-  assert.equal(work.out, "Working\n  w1 · Rate study · lead t5 working\nDone\n  w2 · Load sweep · lead box/t6 done\n");
+  assert.match(work.out, /Partial view/);
+  assert.equal(work.out.slice(work.out.indexOf("Working")), "Working\n  w1 · Rate study · lead t5 working\nDone\n  w2 · Load sweep · lead box/t6 done\n");
   // A task id: every terminal of it, ended ones too.
   const one = run(["tasks", "a5"], { terms, env: { TOWER_CONFIG: config } });
-  assert.equal(one.out, "t8 · lead · ended\nt10 · worker · working\n");
+  assert.equal(one.out.slice(one.out.indexOf("t8 · lead")), "t8 · lead · ended\nt10 · worker · working · claude-code\n");
 });
 
 test("not in hc, or the core down: says so", () => {
@@ -699,4 +710,187 @@ test("review starts nested work at the lead project root and flags a silent star
     assert.ok(c.at(-1).includes(join(cwd, "private")));
   }
   assert.ok(!r.calls.some(c => ["read", "send", "keys", "kill"].includes(c[0])));
+});
+
+const callback = "desk.test/t3b";
+const peer = (extra = {}) => worker(callback, "working", {
+  unlisted: true, turn: 7, created_ms: 12345, foreground: { argv: ["/bin/claude"] }, ...extra,
+});
+const peerTimeout = { ...timeout, terminal: callback, status: "working", turn: 7 };
+const peerDone = { terminal: callback, ended: true, reason: "status", status: "done", turn: 8 };
+const pendingPeer = (fields, reply, { others = [], ...options } = {}) => run(["wait", "--pending", callback, "--timeout", "30"], {
+  terms: [lead("t9"), ...others, peer(fields)], waits: { [callback]: reply }, ...options,
+});
+const gets = (r) => r.calls.filter(([cmd]) => cmd === "get").map(([, address]) => address);
+
+test("wait: one exact callback among hundreds of settled locals, timeout and later turn", () => {
+  const others = Array.from({ length: 320 }, (_, i) => worker(`t${100 + i}`, "done"));
+  const state = mkdtempSync(join(root, "peer-"));
+  const quiet = pendingPeer({}, peerTimeout, { others, state });
+  assert.equal(quiet.code, 0, quiet.err);
+  assert.deepEqual(gets(quiet), ["t9", callback, callback]);
+  assert.deepEqual(waited(quiet), [callback]);
+  assert.match(quiet.out, /timed out.*result files/);
+  assert.match(quiet.out, /desk\.test\/t3b: working \(turn 7\)/);
+  assert.match(quiet.out, /320 done/);
+  const completed = pendingPeer({ afterWait: { status: agent("done"), turn: 8 } }, peerDone, { others, state });
+  assert.equal(completed.code, 0, completed.err);
+  assert.deepEqual(waited(completed), [callback]);
+  assert.match(completed.out, /^desk\.test\/t3b: done .*verify the result file/);
+  assert.match(completed.out, /done \(turn 8\)/);
+  for (const r of [quiet, completed]) assert.ok(r.calls.every(([cmd]) => ["ls", "get", "wait"].includes(cmd)));
+  const unscoped = run(["wait"], { terms: [lead("t9"), ...others, peer()], state });
+  assert.deepEqual(gets(unscoped), ["t9"]);
+  assert.deepEqual(waited(unscoped), []);
+});
+
+test("wait: direct lookup requires an exact remote miss and a live foreground worker of this task", () => {
+  for (const address of ["t3b", "desk.test/name", "-x/t2", "desk/t2/x", "desk/t0", "desk/t1a", "t2/t3", "desk/t12345678"]) {
+    const r = run(["wait", "--pending", address], { terms: [lead("t9"), peer()] });
+    assert.equal(r.code, 2);
+    assert.deepEqual(gets(r), ["t9"]);
+    assert.deepEqual(waited(r), []);
+  }
+  const earlier = pendingPeer({ unlisted: false, labels: { "task.role": "worker", "task.was": "lead" } }, peerTimeout);
+  assert.deepEqual(gets(earlier), ["t9"]);
+  assert.equal(earlier.code, 2);
+  for (const atGet of [null, "malformed", { address: "t3b" }, { address: "other/t3b" }, { state: "finished" },
+    { labels: { "task.id": "k2", "task.role": "worker" } }, { labels: { "task.id": "k1", "task.role": "shell" } },
+    { labels: { "task.id": "k1", "task.role": "worker", "task.was": "lead" } }, { status: null },
+    { status: agent("invalid") }, { foreground: { argv: ["sh"] } }, { foreground: { argv: [123] } }, { turn: "7" }, { created_ms: {} }]) {
+    const r = pendingPeer({ atGet }, peerTimeout);
+    assert.equal(r.code, 1, JSON.stringify(atGet));
+    assert.deepEqual(waited(r), []);
+    assert.deepEqual(gets(r), ["t9", callback]);
+    assert.match(r.out, /desk\.test\/t3b: unresolved/);
+    assert.doesNotMatch(r.out, /has ended|none .*working|: done/);
+  }
+  const noForeground = pendingPeer({ foreground: undefined, pid: 101 }, peerTimeout, {
+    env: { FAKE_ROOT_PS: "101 101 102 tty S sh", FAKE_FG_PS: "102 102 102 tty S claude" },
+  });
+  assert.deepEqual(waited(noForeground), []);
+});
+
+test("wait: a peer wait failure or mismatched turn never yields completion", () => {
+  for (const reply of ["failed", null, { ...peerDone, terminal: undefined }, { ...peerDone, terminal: "other/t3b" },
+    { ...peerDone, turn: "8" }, { ...peerDone, turn: 6 }, { ...peerDone, ended: false }, { ...peerDone, status: "missing" }]) {
+    const r = pendingPeer({}, reply);
+    assert.equal(r.code, 1, JSON.stringify(reply));
+    assert.match(r.out, /unknown state/);
+    assert.deepEqual(gets(r), ["t9", callback, callback]);
+    assert.doesNotMatch(r.out, /has ended|: done/);
+  }
+  const stale = pendingPeer({ status: agent("idle") }, { ...peerDone, turn: 7, status: "idle" });
+  assert.match(stale.out, /no newer turn confirmed/);
+  for (const afterWait of [{ created_ms: 54321 }, { address: "other/t3b" }, { turn: 6 }, { turn: 9 }, "malformed", {}]) {
+    const r = pendingPeer({ afterWait }, peerDone);
+    assert.equal(r.code, 1, JSON.stringify(afterWait));
+    assert.match(r.out, /unresolved/);
+    assert.doesNotMatch(r.out, /: done|has ended/);
+  }
+});
+
+test("wait: lost peer stays unresolved with the last verified turn, then returns with a result to inspect", () => {
+  for (const reply of [peerTimeout, "failed", { ...peerDone, reason: "exit" }]) {
+    const r = pendingPeer({ afterWait: null }, reply);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /unresolved \(last known turn 7\)/);
+    assert.doesNotMatch(r.out, /has ended|: done|none .*working/);
+  }
+  const state = mkdtempSync(join(root, "rejoin-"));
+  const lost = pendingPeer({ afterWait: null }, peerDone, { state });
+  assert.equal(lost.code, 1);
+  assert.match(lost.out, /unresolved \(last known turn 7\)/);
+  assert.doesNotMatch(lost.out, /has ended|: done|none .*working/);
+  const absent = pendingPeer({ atGet: null }, peerTimeout, { state });
+  assert.deepEqual(waited(absent), []);
+  assert.match(absent.out, /last known turn 7/);
+  const back = pendingPeer({ status: agent("done"), turn: 8 }, peerDone, { state });
+  assert.equal(back.code, 0, back.err);
+  assert.match(back.out, /turn changed.*result file/);
+  assert.match(back.out, /done \(turn 8\)/);
+  assert.deepEqual(waited(back), []);
+  for (const r of [lost, absent, back]) assert.ok(r.calls.every(([cmd]) => ["ls", "get", "wait"].includes(cmd)));
+});
+
+test("wait: a relisted callback must match its original creation time before reporting a newer turn", () => {
+  const state = mkdtempSync(join(root, "relist-"));
+  const saved = () => JSON.parse(readFileSync(join(state, "tower", "wait-t9.json"))).workers[callback];
+  const back = { unlisted: false, turn: 8, status: agent("done") };
+  assert.equal(pendingPeer({ afterWait: null }, peerDone, { state }).code, 1);
+  const other = run(["wait", "--pending", "t2"], {
+    state, terms: [lead("t9"), worker("t2", "working"), peer(back)], waits: { t2: timeout },
+  });
+  assert.deepEqual(gets(other), ["t9"]);
+  assert.equal(saved().created_ms, 12345);
+  assert.equal(saved().turn, 7);
+  for (const extra of [{ created_ms: 99999 }, { created_ms: undefined }, { atGet: null }, { foreground: undefined, pid: 101 }]) {
+    const r = pendingPeer({ ...back, ...extra }, peerDone, { state });
+    assert.equal(r.code, 1);
+    assert.deepEqual(gets(r), ["t9", callback]);
+    assert.deepEqual(waited(r), []);
+    assert.match(r.out, /unresolved \(last known turn 7\)/);
+    assert.doesNotMatch(r.out, /: done|has ended|turn changed/);
+    assert.equal(saved().created_ms, 12345);
+  }
+  const r = pendingPeer(back, peerDone, { state });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(gets(r), ["t9", callback]);
+  assert.deepEqual(waited(r), []);
+  assert.match(r.out, /turn changed.*result file/);
+  assert.match(r.out, /done \(turn 8\)/);
+  assert.equal(saved().created_ms, 12345);
+});
+
+test("wait: a peer exit needs a matching finished record, even when the foreground is gone", () => {
+  const exit = { ...peerDone, reason: "exit", status: null, exit_code: 3 };
+  const finished = { state: "finished", turn: 8, status: null, foreground: null, exit_code: 3 };
+  assert.match(pendingPeer(finished, exit).out, /unresolved/);
+  const r = pendingPeer({ afterWait: finished }, exit);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(gets(r), ["t9", callback, callback]);
+  assert.match(r.out, /desk\.test\/t3b has ended \(exit 3\)/);
+  assert.match(r.out, /ended \(turn 8\)/);
+  assert.doesNotMatch(r.out, /unresolved|: done/);
+  for (const extra of [{ created_ms: 333 }, { created_ms: null }, { state: "live" }, { turn: 9 }, { exit_code: 0 }, { exit_code: undefined },
+    { status: agent("working") }, { labels: { "task.id": "k1", "task.role": "shell" } }]) {
+    const bad = pendingPeer({ afterWait: { ...finished, ...extra } }, exit);
+    assert.equal(bad.code, 1);
+    assert.match(bad.out, /unresolved/);
+    assert.doesNotMatch(bad.out, /has ended|: ended|: done/);
+  }
+  const state = mkdtempSync(join(root, "exit-"));
+  assert.equal(pendingPeer({ afterWait: null }, exit, { state }).code, 1);
+  const back = pendingPeer({ ...finished, unlisted: false }, exit, { state });
+  assert.equal(back.code, 0, back.err);
+  assert.deepEqual(waited(back), []);
+  assert.match(back.out, /has ended since your last wait/);
+});
+
+test("wait: peer checks preserve task-wide news, the progress clock and the lookup budget", () => {
+  const blocked = pendingPeer({ status: agent("blocked") }, peerTimeout);
+  assert.deepEqual(waited(blocked), []);
+  assert.match(blocked.out, /blocked \(hc read/);
+  const changed = pendingPeer({ afterWait: { status: agent("error"), turn: 8 } }, { ...peerTimeout, reason: "message" }, {
+    others: [worker("t2", "done")], env: { FAKE_LS_AFTER: JSON.stringify([lead("t9"), worker("t2", "blocked")]) },
+  });
+  assert.match(changed.out, /message reached you/);
+  assert.match(changed.out, /t2: blocked/);
+  assert.match(changed.out, /desk\.test\/t3b: error/);
+  const state = mkdtempSync(join(root, "clock-"));
+  const at = (ms) => pendingPeer({}, peerTimeout, { state, env: { NODE_OPTIONS: `--import=data:text/javascript,Date.now=()=>${ms}` } });
+  assert.doesNotMatch(at(1000000).out, /10-minute/);
+  const due = at(1600000);
+  assert.match(due.out, /10-minute/);
+  assert.match(due.err, /Time budget exhausted/);
+  assert.deepEqual(waited(due), []);
+  assert.deepEqual(gets(due), ["t9"]);
+  assert.doesNotMatch(at(1601000).out, /10-minute/);
+  const slow = run(["wait", "--pending", `${callback},desk.test/t4`, "--timeout", "1"], {
+    terms: [lead("t9"), peer({ atGet: "sleep" }), peer({ address: "desk.test/t4" })],
+  });
+  assert.equal(slow.code, 1);
+  assert.deepEqual(waited(slow), []);
+  assert.deepEqual(gets(slow), ["t9", callback]);
+  assert.match(slow.out, /desk\.test\/t4: unresolved/);
 });

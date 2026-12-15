@@ -69,8 +69,8 @@ since aliases can coincide or go stale. Separate requested and confirmed models.
 - **Reuse** an idle or eligible `done` worker by [direct message](SKILL.md#direct-messages)
   only if context and agent fit and `tower report` routes to you. Never reuse
   `task.was=lead`. Sending leaves `parent` unchanged. Reports prefer a live agent
-  parent (excluding shells and former leads), then a visible live task lead, then
-  an unreadable parent.
+  parent in this task, then a single visible live task lead. An unreadable
+  destination cannot receive a report through this command.
 - **Fresh view or uncertain fit.** Use
   `tower spawn <role> [--on <machine> --cwd <dir>] [--agent "<command>"] "<brief>"`.
   Name roles by scope (`[a-z][a-z0-9-]*`, `<task-id>-<role>` ≤32 characters). Default
@@ -82,6 +82,7 @@ since aliases can coincide or go stale. Separate requested and confirmed models.
 - **Brief.** Specify goal, ownership, exclusions, delegation rights, evidence and
   result path in that machine's task folder. Spawn adds report instructions.
   `started` is a startup check only. Reconcile uncertain launches before retrying.
+  If a callback is missing from the list, use `tower tasks --task <id> --peer <machine/tN>`.
   Inspect prompts with `hc read`. Use `hc keys` only for routine trust of your chosen
   folder. Escalate permission, sign-in, delete or send prompts to the person
   (leads ask, workers report).
@@ -100,7 +101,9 @@ remotely). Verify consequential claims at the source. Keep contradictions and un
 Only the lead runs `tower wait`. List exact outstanding addresses, including inherited
 and just-briefed workers, as in `tower wait --pending t2,box/t3`. On an ambiguous
 large roster, match assignments to addresses and supply `--pending`. Other active
-workers and new blocks, errors and exits still surface.
+workers and new blocks, errors and exits still surface. Include a connected
+peer's exact address even when `hc ls` omits it. On a disconnect, keep its
+assignment open. Check its result after reconnect before considering a retry.
 
 In Claude Code always wait in the background (`run_in_background`). Elsewhere use the
 foreground (100 s default). Handle messages and changes. On a 10-minute reminder
@@ -144,9 +147,9 @@ Clarify ambiguity before resuming or saving.
 
 - **Incoming.** Check the named predecessor's full address, task, `task.was=lead`
   and live program under [Direct messages](SKILL.md#direct-messages). If safe, run
-  `tower handover <address>` first. It sends unguarded, then waits up to 100 s.
+  `tower handover <address>` first. It verifies both roles and waits up to 100 s.
   Any message can wake it. Verify sender and task. Load the named branch even
-  on a late reply.
+  on a late reply. If delivery is unknown, check messages and memory before any retry.
 - **Blocked or unsafe `done`.** Send nothing. Defer overlapping work. Use `tower ask`
   for the person to clear the prompt, resume the agent or end it. Recheck identity
   and status. Once safe, run `tower handover <address>` if still live and previously unsent.
@@ -159,7 +162,7 @@ Clarify ambiguity before resuming or saving.
 - **Outgoing.** Verify the current successor. Save a checkpoint on the intended
   branch with the goal, verified progress, open question, assignments and any
   advisor used. For a stall, include attempts and the evidence needed to resume.
-  Send the chain name, branch and question by
-  [direct message](SKILL.md#direct-messages). Clear your ask and stop leading permanently.
-  Start nothing. Forward arriving worker reports unchanged to the successor.
+  Use `tower relay <successor> "<chain, branch and question>"`. Save the handoff even
+  if delivery fails. Clear your ask and stop leading permanently.
+  Start nothing. Relay arriving worker reports unchanged to the successor.
   Redirect other inquiries there.

@@ -8,7 +8,7 @@ Seven shared skills for Claude Code, Codex, pi and Antigravity CLI.
 | [hc](skills/hc/SKILL.md) | Run persistent or remote jobs, parallel shell commands or one agent in [herdr-core](https://herdr.dev). |
 | [hc-flow](skills/hc-flow/SKILL.md) | Coordinate several agents outside Tower. Use manual delivery with guarded sends by default. |
 | [tower](skills/tower/SKILL.md) | Follow an assigned Eye, lead or worker role in Herdr’s Tower mod. |
-| [diagnose](skills/diagnose/SKILL.md) | Trace a failure, slowdown or regression from evidence. Reproduce or fix it when authorized. |
+| [diagnose](skills/diagnose/SKILL.md) | Trace a failure, slowdown or regression. Preview a large local log with `peek.mjs`. |
 | [explain](skills/explain/SKILL.md) | Map unfamiliar code or walk through one case with a diagram or offline page. |
 | [validation-review](skills/validation-review/SKILL.md) | Explain a change, challenge the design, verify findings and draft comments. Recheck fixes or assess release readiness on request. |
 
@@ -40,6 +40,15 @@ with one link to the checked page.
 Without delegation, one reviewer handles both. If files are off limits or a page
 is unavailable, draw a labelled inline flow. Comment style follows project guidance
 or the optional private, untracked `~/.config/agent-system/review-style.md`.
+
+**Handoffs.** `tower tasks --area <id>` reads one current snapshot via `hc connect`.
+`tower tasks --task <id>` shows the members and recent receipts. `tower send`
+and `tower report` record submission separately from the recipient’s `tower ack`.
+Labels keep 32 recent sends and 32 acknowledgements, plus the original worker
+brief receipt. Leads keep up to 512 acknowledgements for larger teams. Labels
+contain no message text or result paths. A disconnected machine can be missing.
+A lead can add an incoming worker with `tasks --task <id> --peer <machine/tN>`.
+Check before retrying. Update both ends together for receipts.
 
 **Check references.** For saved reviews or review specs, use actual paths with
 `node skills/validation-review/check.mjs ../project ../answer.md ../spec.json`.

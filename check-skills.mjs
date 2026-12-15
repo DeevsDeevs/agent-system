@@ -9,7 +9,7 @@ const catalog = {
   hc: ["peers.md", "remote.md"],
   "hc-flow": ["flow.md", "flow.mjs"],
   tower: ["lead.md", "eye.md", "tower.mjs"],
-  diagnose: ["recipes.md"],
+  diagnose: ["recipes.md", "peek.mjs"],
   explain: ["orient.md", "visual.md", "visual.mjs", "example.json", "example-review.json",
     "example-full.json", "page.md", "page.mjs", "templates/page.html", "preview.mjs"],
   "validation-review": ["validation.md", "check.mjs"],

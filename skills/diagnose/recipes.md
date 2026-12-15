@@ -2,6 +2,31 @@
 
 These run things. Use them only where runs are allowed, with tools already installed.
 
+## Large output
+
+Use small known evidence directly. For a large permitted command, prefer its
+existing log. If a new local capture is allowed, replace `./run-case` and set
+`peek` to the absolute path of this guide's `peek.mjs`. Run in a subshell to
+preserve the command status, including under `set -e`.
+
+```sh
+(
+  umask 077
+  log=$(mktemp "${TMPDIR:-/tmp}/case.XXXXXXXX") || exit 1
+  code=0
+  ./run-case >"$log" 2>&1 || code=$?
+  printf 'exit %s, log %s\n' "$code" "$log"
+  node "${peek:?}" "$log" || printf 'Preview unavailable\n' >&2
+  exit "$code"
+)
+```
+
+Run the preview on the same host. Keep log paths private. Limit output at the
+source on sensitive systems. Never search for a secret as a command argument.
+Use `--fields name,code` only for known safe JSON fields. Inspect any omitted
+evidence locally. On a scan limit (256 MiB), select the needed time range
+upstream. The preview leaves the file alone. Respect its retention rules.
+
 ## Flaky: count, then compare
 
 Paste the whole block into one shell call; each call of `batch` is its own count in a fresh

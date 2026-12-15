@@ -48,6 +48,9 @@ Set `--timeout` below the tool's deadline.
 | Uncertain launch or registry save failure | Check `hc ls --all` and actual effects. Never retry an uncertain launch or fall back to a name. |
 | Program ended | Check `exit_code` or `signal`. Get output with `hc read --lines 40 -- "${hc_job:?}"`. |
 
+For long logs, use `diagnose` and its `peek.mjs` on the job's machine when
+available. Keep full output private there. Check the original exit status.
+
 Clean up only your own jobs once their results are accepted. If still running
 and safe to stop, use `hc kill -- "${hc_job:?}"`. Once finished, use
 `hc rm -- "${hc_job:?}"`. `--rm` discards output. `--no-notify` suppresses notes.

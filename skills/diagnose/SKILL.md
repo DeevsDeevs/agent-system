@@ -1,6 +1,6 @@
 ---
 name: diagnose
-description: "Find why something is broken, slow, flaky, hanging or different from before. Use for 'why is this so slow', 'it fails sometimes', 'it just hangs', 'this used to work', 'works locally but not in CI', debugging and root-cause asks, and before accepting that a tool 'can't' do something. Not for reviewing a finished change, explaining code, or an error whose message names the fix."
+description: "Find why something is broken, slow, flaky, hanging or different from before. Use for 'why is this so slow', 'it fails sometimes', 'it just hangs', 'this used to work', 'works locally but not in CI', debugging, large log and CI output triage, root-cause asks, and before accepting that a tool 'can't' do something. Not for reviewing a finished change, explaining code, or an error whose message names the fix."
 ---
 
 # Diagnose
@@ -19,6 +19,15 @@ depends on what was asked.
   diff and history, what the conversation already showed. Often the cause is in it.
 - **Vague report.** Work from the clues within reach (the last failing command, recent changes,
   logs) and ask only for what they cannot give.
+
+## Long logs
+
+Keep the full log on its machine. For permitted text, start with
+`node <diagnose-folder>/peek.mjs <log>`. Use the folder containing this guide.
+Follow with `--find 'literal'` or `--lines 120 -C 10`. Cite lines and verify the
+exit status. An empty preview proves nothing. Gaps, long lines and fields may
+hide the cause. Pattern masking can miss secrets. Never feed sensitive data to
+the transcript. See [recipes](recipes.md#large-output).
 
 ## By symptom
 
