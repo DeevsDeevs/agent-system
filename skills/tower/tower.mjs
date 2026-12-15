@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 
 const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
@@ -19,9 +19,12 @@ const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
                           local feature, base..HEAD. You review unless --review-agent is given.
   wait [--pending t2,box/t3] [--timeout <s>]   watch working workers and outstanding assignments
   finding "<short concrete evidence>"   optional provisional finding for the local lead, then continue review
-  report "<sentence> <result file>"   a worker's report to its parent, else the task's lead
-  handover [<address>] [--timeout <s>]   a new lead asks the earlier lead for its handover and waits for it
-  tasks [<area> | <task id>]   the tasks now; with a task id, every terminal of that task`;
+  send <task-id> <address> "<words>"   route to a verified lead or worker
+  ack [<receipt> ...]    acknowledge a message or the initial worker brief
+  report [--result <file>] "<sentence>"   report to the current parent or lead
+  handover [<address>] [--timeout <s>]   a new lead asks its predecessor for a handover
+  relay <successor> "<words>"   an earlier lead forwards the handover or a worker report
+  tasks [--area ID] [--task ID] [--peer machine/tN]   tasks and recent delivery evidence`;
 
 const SELF = "node ~/.agents/skills/tower/tower.mjs";
 const HOME_FOLDER = /^(~|\/root|\/(home|Users)\/[^/]+)\/?$/;
@@ -61,7 +64,6 @@ const json = (args) => {
 };
 const get = (address) => json(["get", address]);
 const ls = (...labels) => json(["ls", ...labels.flatMap((l) => ["--label", l])])?.terminals ?? [];
-const lsAll = (...labels) => json(["ls", "--all", ...labels.flatMap((l) => ["--label", l])])?.terminals ?? [];
 const withLabels = (t) => ({ ...t, labels: get(t.address)?.labels ?? {} });
 // hc get gives status as {app, state, msg}; hc ls and hc wait as a word.
 const stateOf = (t) => (typeof t?.status === "string" ? t.status : t?.status?.state ?? null);
@@ -84,8 +86,6 @@ function me() {
   return { address, t, labels: t.labels ?? {}, task };
 }
 const needTask = (m) => m.task || fail("you are not in a task (no task.id label)");
-// The task's lead of the moment: a live lead running an agent.
-const leadOf = (task) => ls(`task.id=${task}`, "task.role=lead").find((t) => t.state === "live" && t.status != null)?.address ?? null;
 
 // Flags and the words left: --x value pairs, the rest in order.
 function parse(args, flags) {
@@ -216,9 +216,9 @@ function workerSpec(m, role, brief, opts, extra = {}) {
   if (bad) fail(`not started: ${bad}`, 2);
   const { argv, env } = workerArgv(opts.agent, remote);
   const vars = Object.entries({ ...env, ...extra }).map(([k, v]) => `${k}=${v}`);
-  const ending = `\n\nWhen done or blocked, report with: ${SELF} report "<one plain sentence> <result file path>", then finish your turn. You are a worker on task ${task}; use the tower skill.`;
+  const ending = `\n\nOn reading run ${SELF} ack. When done or blocked run ${SELF} report --result <file> "<one plain sentence>" (omit --result if no file), then finish your turn. You are a worker on task ${task}; use the tower skill.`;
   return { name, cwd, argv: ["run", "--bg", "--json", "--outlive-parent", "--label", `task.id=${task}`, "--label", "task.role=worker",
-    "--name", name, "--cwd", cwd, ...(remote ? ["--on", opts.on] : []), "--", ...(vars.length ? ["env", ...vars] : []), ...argv, `${brief.trim()}${ending}`] };
+    "--label", "tower.brief=" + receiptId(), "--name", name, "--cwd", cwd, ...(remote ? ["--on", opts.on] : []), "--", ...(vars.length ? ["env", ...vars] : []), ...argv, `${brief.trim()}${ending}`] };
 }
 
 // ── review ──
@@ -394,8 +394,33 @@ async function look(address, { quiet = false } = {}) {
 const screen = (address) => hc(["read", address, "--lines", "12"]).out.replace(/\n+$/, "").split("\n").map((l) => `  | ${l}`).join("\n");
 
 // ── wait ──
-// hc get and hc wait mark a child's news seen. Use only labelled lists to find the
-// task's workers and exclude former leads. Never treat a failed list as empty.
+// hc ls omits dialled-in peers and never includes creation time on reconnect.
+// Only get requested callbacks. Remote PIDs must never fall back to local ps.
+const peerAddress = new RegExp(`^(?!t[1-9][${SYMBOLS}]*/)[a-z0-9][a-z0-9_.-]{0,31}/t[1-9][${SYMBOLS}]{0,6}$`);
+function peerWorker(task, address, old, until) {
+  const timeout = Math.floor(until - Date.now());
+  if (timeout < 1) return;
+  const r = spawnSync("hc", ["get", address, "--json"], { encoding: "utf8", timeout, killSignal: "SIGKILL" });
+  if (r.error || r.status !== 0) return;
+  let t;
+  try { t = JSON.parse(r.stdout); } catch { return; }
+  if (t?.address !== address || t.labels?.["task.id"] !== task ||
+      t.labels["task.role"] !== "worker" || t.labels["task.was"] === "lead" ||
+      !Number.isSafeInteger(t.turn) || t.turn < (old?.turn ?? 0) ||
+      !Number.isSafeInteger(t.created_ms) || t.created_ms < 0 ||
+      (old?.created_ms != null && t.created_ms !== old.created_ms)) return;
+  const row = { address, state: t.state, turn: t.turn, created_ms: t.created_ms };
+  // hc clears status and foreground on exit. Require a previously verified identity.
+  if (t.state === "finished") {
+    if (old?.created_ms == null || t.status !== null || (t.exit_code !== null && !Number.isSafeInteger(t.exit_code)) ||
+        (t.signal != null && !Number.isSafeInteger(t.signal))) return;
+    return { ...row, exit_code: t.exit_code, signal: t.signal };
+  }
+  if (t.state !== "live" || !["idle", "done", "working", "blocked", "error"].includes(t.status?.state) ||
+      !Array.isArray(t.foreground?.argv) || !t.foreground.argv.every((a) => typeof a === "string") || !foregroundAgent(t)) return;
+  return { ...row, status: t.status.state };
+}
+
 function workers(task, self) {
   const list = (label) => {
     const rows = json(["ls", "--all", "--label", `task.id=${task}`, "--label", label])?.terminals;
@@ -406,14 +431,15 @@ function workers(task, self) {
     return rows;
   };
   const earlier = new Set(list("task.was=lead").map((t) => t.address));
-  return list("task.role=worker").filter((t) => t.address !== self && !earlier.has(t.address));
+  const rows = list("task.role=worker").filter((t) => t.address !== self && !earlier.has(t.address));
+  return { earlier, rows: new Map(rows.map((t) => [t.address, t])) };
 }
 
 const CHECK_MS = 10 * 60 * 1000;
 const SMALL = 12; // Keep ordinary just-sent waits, without a process per old assignment.
 const stuck = (s) => s === "blocked" || s === "error";
 const labelOf = (t) => `${t.address}${t.name ? ` (${t.name})` : ""}`;
-const wordOf = (t) => t.state !== "live" ? "ended" : t.status ?? "no status";
+const wordOf = (t) => t.state === "live" ? t.status ?? "no status" : t.state === "finished" ? "ended" : t.state;
 const stuckLine = (t, word) => `${labelOf(t)}: ${word} (hc read ${t.address}; a routine prompt: hc keys; else ask the person)`;
 const seenFile = (address) => join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "tower", `wait-${address.replace(/\W/g, "_")}.json`);
 function readSeen(file, task) {
@@ -440,8 +466,26 @@ async function wait(args) {
   const start = Date.now();
   const check = Math.min(checkAt || Infinity, start + CHECK_MS);
   const deadline = Math.min(check, start + limit * 1000);
-  const all = workers(task, m.address);
   const requested = new Set(opts.pending?.split(","));
+  const peers = new Map();
+  function roster(event) {
+    const { earlier, rows } = workers(task, m.address);
+    const until = Math.min(deadline, Date.now() + 3000); // One budget for all exact lookups.
+    for (const address of requested) {
+      if (!peerAddress.test(address) || address === m.address) continue;
+      const old = peers.get(address) ?? seen[address];
+      if (old?.created_ms == null && old?.state !== "unresolved" && (rows.has(address) || earlier.has(address))) continue;
+      const t = !earlier.has(address) && peerWorker(task, address, old, until);
+      const exit = event?.address === address && event.exit;
+      const mismatch = exit && (t?.state !== "finished" || exit.status !== null || t.turn !== exit.turn ||
+        t.exit_code !== exit.exit_code || (t.signal ?? null) !== (exit.signal ?? null));
+      const row = t && !mismatch ? t : { address, state: "unresolved", turn: old?.turn, created_ms: old?.created_ms };
+      peers.set(address, row);
+      rows.set(address, row);
+    }
+    return [...rows.values()];
+  }
+  const all = roster();
   const addresses = new Set(all.map((t) => t.address));
   const unknown = [...requested].find((address) => !addresses.has(address));
 
@@ -450,30 +494,44 @@ async function wait(args) {
   const ambiguous = !requested.size && !small && live.some((t) => !stuck(t.status) && t.status !== "working");
   const watching = (t) => t.state === "live" && !stuck(t.status) && (small || t.status === "working" || requested.has(t.address));
   const armed = live.filter(watching);
-  const prior = new Set(Object.keys(seen).filter((a) => seen[a].state === "live"));
+  const prior = new Set(Object.keys(seen).filter((a) => seen[a].state === "live" || (seen[a].state === "unresolved" && requested.has(a))));
   for (const t of live) prior.add(t.address);
   const told = (t) => {
     const old = seen[t.address];
     return old && old.turn === t.turn && (old.told === true || old.told === t.status);
   };
-  const news = (t) => t.state === "live" ? stuck(t.status) && !told(t) : prior.has(t.address);
+  const news = (t) => t.state === "live" ? stuck(t.status) && !told(t) : t.state === "finished" && prior.has(t.address);
   // Recheck the whole roster on wake. A second worker may have changed while
   // the first was answering, even if it wasn't in --pending.
   let waiting = false;
   let timedOut = false;
   function finish(head, event) {
     endChildren();
+    const now = waiting ? roster(event) : all;
+    const lost = now.some((t) => t.state === "unresolved");
+    const peer = peers.get(event?.address);
+    if (peer && (wordOf(peer) !== event.word || peer.turn !== event.turn)) {
+      process.exitCode = 1;
+      event = null;
+      head = peer.state === "unresolved" ? null : `${peer.address}: wait result unresolved on recheck. Verify the result file before any retry.`;
+    }
+    if (lost) {
+      process.exitCode ||= 1;
+      console.error(Date.now() >= deadline ? "Unresolved --pending peer. Time budget exhausted. Verify the connection and result file."
+        : "Unresolved --pending peer. Check identity, connection and result file before any retry.");
+    }
     if (head) console.log(head);
-    const now = waiting ? workers(task, m.address) : all;
-    if (waiting && !head) {
+    if (waiting && !head && !lost) {
       const visible = new Set(now.map((t) => t.address));
       const idle = small && !now.some((t) => t.status === "working") && [...prior].every((a) => visible.has(a));
       console.log(idle ? "none of the task's workers is working" : "no newer turn confirmed; verify messages and result files for pending assignments");
     }
-    const entries = {};
+    // A wait on another assignment must not replace a lost peer's identity with a short ls row.
+    const entries = Object.fromEntries(Object.entries(seen).filter(([a, old]) =>
+      old.state === "unresolved" && old.created_ms != null && !requested.has(a)));
     const lines = [];
     const counts = new Map();
-    const active = now.some((t) => watching(t) && (timedOut || requested.has(t.address) || !t.status || t.status === "working"));
+    const active = lost || now.some((t) => watching(t) && (timedOut || requested.has(t.address) || !t.status || t.status === "working"));
     const time = Date.now();
     const due = active && time >= check;
     for (const t of now) {
@@ -484,10 +542,11 @@ async function wait(args) {
       const observed = event?.address === a ? event.word : null;
       if (fresh && observed !== word) console.log(word === "ended"
         ? `${labelOf(t)} has ended since your last wait; hc read ${a} shows why` : stuckLine(t, word));
-      entries[a] = { state: t.state, turn: t.turn, told: stuck(word) ? word : stuck(observed) ? observed : false };
-      if (fresh || requested.has(a) || word === "working" || (small && t.state === "live"))
-        lines.push(`${labelOf(t)}: ${word}` + (due && watching(t) ? ` (turn ${t.turn ?? "?"})` : ""));
-      else counts.set(word, (counts.get(word) ?? 0) + 1);
+      entries[a] ??= { state: t.state, turn: t.turn, created_ms: t.created_ms, told: stuck(word) ? word : stuck(observed) ? observed : false };
+      if (fresh || requested.has(a) || word === "working" || (small && t.state === "live")) {
+        const showTurn = (peers.has(a) && t.turn != null) || (due && watching(t));
+        lines.push(`${labelOf(t)}: ${word}` + (showTurn ? ` (${word === "unresolved" ? "last known " : ""}turn ${t.turn ?? "?"})` : ""));
+      } else counts.set(word, (counts.get(word) ?? 0) + 1);
     }
     if (event?.word === "ended") prior.delete(event.address);
     if (prior.size) {
@@ -510,12 +569,16 @@ async function wait(args) {
     console.error(`--pending needs exact workers in this task, excluding earlier leads. Unknown: ${unknown || "(empty)"}. Check membership and connectivity.`);
     return finish();
   }
-  if (all.some(news)) return finish();
+  if (all.some((t) => t.state === "unresolved" || news(t))) return finish();
+  const returned = all.find((t) => peers.has(t.address) && t.turn > seen[t.address]?.turn && ["idle", "done"].includes(t.status));
+  if (returned) return finish(`${returned.address}: turn changed since the last check. Verify the result file before any retry.`);
   if (!armed.length) return finish(ambiguous ? null : live.length ? "none of the task's workers is working" : "no live workers visible; verify reports and connections");
-  if (Date.now() >= deadline) return finish();
+  // Leave time in the same budget to recheck a callback, even on a quiet timeout.
+  const waitUntil = peers.size ? deadline - Math.min(1000, (deadline - start) / 4) : deadline;
+  if (Date.now() >= waitUntil) return finish();
 
   const once = (t) => new Promise((done) => {
-    const left = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+    const left = Math.max(1, Math.ceil((waitUntil - Date.now()) / 1000));
     const p = spawn("hc", ["wait", t.address, "--json", "--timeout", String(left)], { stdio: ["ignore", "pipe", "ignore"] });
     running.add(p);
     let out = "";
@@ -532,52 +595,70 @@ async function wait(args) {
   });
   waiting = true;
   const pending = new Map(armed.map((t) => [t.address, once(t)]));
-  const wake = new Promise((done) => setTimeout(done, Math.max(1, deadline - Date.now())).unref());
+  const wake = new Promise((done) => setTimeout(done, Math.max(1, waitUntil - Date.now())).unref());
   while (pending.size) {
     const got = await Promise.race([wake, ...pending.values()]);
     if (!got) { timedOut = true; break; }
     const { t, r } = got;
     pending.delete(t.address);
-    const reason = r?.terminal != null && r.terminal !== t.address ? null : r?.reason;
+    const peer = peers.has(t.address);
+    const invalid = peer && (r?.terminal !== t.address || !Number.isSafeInteger(r.turn) || r.turn < t.turn ||
+      r.ended !== (r.reason === "status" || r.reason === "exit"));
+    const reason = invalid || (r?.terminal != null && r.terminal !== t.address) ? null : r?.reason;
     if (reason === "timeout") { timedOut = true; continue; }
     if (reason === "message") return finish(`a message reached you${r.from ? ` from ${r.from}` : ""}: read it`);
-    if (reason === "exit") return finish(`${labelOf(t)} has ended${r.exit_code != null ? ` (exit ${r.exit_code})` : ""}; hc read ${t.address} shows why`, { address: t.address, word: "ended" });
-    if (reason === "status" && stuck(r.status)) return finish(stuckLine(t, r.status), { address: t.address, word: r.status });
+    if (reason === "exit") return finish(`${labelOf(t)} has ended${r.exit_code != null ? ` (exit ${r.exit_code})` : ""}; hc read ${t.address} shows why`, { address: t.address, word: "ended", turn: r.turn, exit: r });
+    if (reason === "status" && stuck(r.status)) return finish(stuckLine(t, r.status), { address: t.address, word: r.status, turn: r.turn });
     if (reason !== "status" || !["idle", "done"].includes(r.status)) {
       process.exitCode = 1;
       return finish(`hc wait ${t.address} failed or returned unknown state. Check the terminal and connection before proceeding.`);
     }
     // A just-sent idle or done worker can still show the previous turn.
-    if (t.status !== "working" && !(r.turn > t.turn)) continue;
-    return finish(`${labelOf(t)}: ${r.status}`);
+    if ((peer || t.status !== "working") && !(r.turn > t.turn)) continue;
+    return finish(`${labelOf(t)}: ${r.status}` + (peer ? " (turn changed, verify the result file)" : ""), { address: t.address, word: r.status, turn: r.turn });
   }
-  if (timedOut) return finish(`no news in ${(deadline - start) / 1000} s; check reports and worker progress. Wait only for outstanding assignments.`);
+  if (timedOut) return finish(peers.size ? "Wait timed out. Check turns and result files before any retry."
+    : `no news in ${(deadline - start) / 1000} s; check reports and worker progress. Wait only for outstanding assignments.`);
   finish();
 }
 
 // ── finding ──
 // Some local cores omit foreground. Inspect only the terminal process and its foreground group leader.
-function psProcess(pid) {
+function psProcess(pid, machine) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  const r = spawnSync("ps", ["-p", String(pid), "-o", "pid=,pgid=,tpgid=,tty=,stat=,comm="], { encoding: "utf8", timeout: 1000 });
+  const argv = ["-p", String(pid), "-o", "pid=,pgid=,tpgid=,tty=,stat=,comm="];
+  // Some cores omit foreground. Read only the process name and TTY on the target machine.
+  // Never look up a remote PID on this machine, and never shell-expand a machine or PID.
+  const r = machine
+    ? spawnSync("hc", ["exec", "--on", machine, "--timeout", "2", "--", "/bin/ps", ...argv],
+      { encoding: "utf8", timeout: 3000, killSignal: "SIGKILL" })
+    : spawnSync("ps", argv, { encoding: "utf8", timeout: 1000 });
   if (r.status !== 0) return null;
   const [id, pgid, tpgid, tty, stat, comm, extra] = r.stdout.trim().split(/\s+/);
   if (id !== String(pid) || !comm || extra || !/^[1-9]\d*$/.test(pgid) || !/^[1-9]\d*$/.test(tpgid) ||
       !/^[a-zA-Z0-9][\w./-]*$/.test(tty) || !/^[RSIDU]/.test(stat)) return null;
   return { pgid: Number(pgid), tpgid: Number(tpgid), tty, comm: basename(comm) };
 }
-function foregroundAgent(t) {
-  const app = t.status?.app === "claude-code" ? "claude" : t.status?.app;
+const program = app => app === "claude-code" ? "claude" : app === "antigravity" ? "agy" : app;
+function foregroundAgent(t, delivery = false) {
+  const app = program(t.status?.app);
   if (!["claude", "codex", "agy", "pi"].includes(app)) return false;
+  const sameRoot = delivery && stateOf(t) === "done";
+  if (sameRoot && (!Number.isSafeInteger(t.pid) || t.pid < 1)) return false;
   if ("foreground" in t) {
-    const [exe, script] = t.foreground?.argv ?? [];
-    const program = basename(exe ?? "");
-    return (program === "node" ? basename(script ?? "").replace(/\.js$/, "") : program) === app;
+    if (!Array.isArray(t.foreground?.argv) || !t.foreground.argv.every(a => typeof a === "string") ||
+        (sameRoot && t.foreground.pid !== t.pid)) return false;
+    const [exe, script] = t.foreground.argv;
+    const name = basename(exe ?? "");
+    return (name === "node" ? basename(script ?? "").replace(/\.js$/, "") : name) === app;
   }
-  if (!["linux", "darwin"].includes(process.platform)) return false;
-  const root = psProcess(t.pid);
-  const fg = root && psProcess(root.tpgid);
-  return fg && fg.tty === root.tty && fg.pgid === root.tpgid && fg.tpgid === root.tpgid && fg.comm === app;
+  const machine = machineOf(t.address);
+  if (machine ? !delivery || !peerAddress.test(t.address) : !["linux", "darwin"].includes(process.platform)) return false;
+  const root = psProcess(t.pid, machine);
+  if (!root || (sameRoot && (root.tpgid !== t.pid || root.pgid !== t.pid))) return false;
+  const fg = root.tpgid === t.pid ? root : psProcess(root.tpgid, machine);
+  return fg && fg.tty === root.tty && fg.pgid === root.tpgid && fg.tpgid === root.tpgid &&
+    (fg.comm === app || (app === "claude" && fg.comm === ".claude-unwrapp"));
 }
 
 // No parent fallback. Recheck the selected lead's labels and foreground before the guarded send.
@@ -606,55 +687,198 @@ function finding(args) {
   console.log(`Provisional finding submitted to ${to}. Receipt unconfirmed. Continue review and report when done.`);
 }
 
-// ── report ──
-// The parent if it runs an agent and is neither a shell nor a replaced lead, else the task's lead,
-// else a parent hc can't read (a lead on a machine this one doesn't reach; a replaced one passes
-// reports on to the new lead); else no one.
-function report(args) {
-  if (args.length !== 1 || !args[0].trim()) fail('report "<one plain sentence> <result file path>"', 2);
+// ── delivery ──
+// hc accepting a send is not a read receipt. Each party writes only its own labels.
+// Keep text and paths out of them. Separate keys let concurrent reports arrive in any order.
+const ID = /^[a-f0-9]{20}$/;
+const receiptId = () => randomBytes(10).toString("hex");
+const isCurrent = (t, task, role) => isAgent(t) && t.labels?.["task.id"] === task &&
+  t.labels["task.role"] === role && !t.labels["task.was"];
+const isAddress = (s) => typeof s === "string" && (/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(s) || peerAddress.test(s));
+
+// The machine prefix can change across a connection. A terminal number alone can be reused.
+function incarnation(t) {
+  if (!isAddress(t?.address) || !(t.created_ms > 0) || !Number.isSafeInteger(t.created_ms)) return null;
+  return createHash("sha256").update(`${basename(t.address)}:${t.created_ms}`).digest("hex").slice(0, 20);
+}
+function received(t, id, since = t?.created_ms) {
+  const value = t?.labels?.["tower.rx." + id];
+  return typeof value === "string" && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) &&
+    Number(value) >= since && Number(value) >= t.created_ms;
+}
+function mark(m, prefix, entries) {
+  const keys = new Set(entries.map(([id]) => prefix + id));
+  const old = Object.keys(m.labels).filter(k => k.startsWith(prefix) && ID.test(k.slice(prefix.length)) && !keys.has(k));
+  const time = k => { try { return Number(JSON.parse(m.labels[k])?.at ?? m.labels[k]) || 0; } catch { return 0; } };
+  const limit = prefix === "tower.rx." && m.labels["task.role"] === "lead" ? 512 : 32;
+  const brief = "tower.rx." + m.labels["tower.brief"];
+  const rank = k => k === brief ? Infinity : time(k);
+  const remove = old.sort((a, b) => rank(b) - rank(a)).slice(limit - keys.size).filter(k => k !== brief);
+  const changes = entries.map(([id, value]) => `${prefix}${id}=${JSON.stringify(value)}`);
+  return hc(["label", m.address, ...changes, ...remove.map(k => k + "=")]).code === 0;
+}
+function ack(args) {
   const m = me();
-  const p = m.t.parent ?? null;
-  let to = null;
-  let unread = null;
-  if (p) {
-    const g = get(p);
-    if (!g) unread = p;
-    else if (isAgent(g) && g.labels?.["task.role"] !== "shell" && g.labels?.["task.was"] == null) to = p;
+  if (!isAgent(m.t) || !m.labels["task.id"] || !["lead", "worker"].includes(m.labels["task.role"]) ||
+      (m.labels["task.was"] && !(args.length && predecessor(m.t, m.task))))
+    fail("only a task lead or worker can acknowledge a receipt");
+  const ids = [...new Set(args.length ? args : [m.labels["tower.brief"]])];
+  if (ids.length > 32 || ids.some(id => !ID.test(id))) fail("ack [receipt ...] or ack without arguments for the initial worker brief", 2);
+  const unread = ids.filter(id => !received(m.t, id));
+  if (unread.length && !mark(m, "tower.rx.", unread.map(id => [id, Date.now()]))) fail("could not record acknowledgement");
+  console.log(`acknowledged ${ids.join(" ")}`);
+}
+
+// A kept shell can replace an agent between get and send. hc has no --if done.
+// For done only allow direct, non-kept launches whose own process is the agent.
+function direct(t) {
+  if (t.keep !== false || !Array.isArray(t.argv)) return false;
+  let i = 0;
+  if (basename(t.argv[0] ?? "") === "env") {
+    i++;
+    while (/^[A-Za-z_]\w*=/.test(t.argv[i])) i++;
   }
-  to ??= (m.task && leadOf(m.task)) || unread;
-  if (to === m.address) to = null;
-  if (!to) {
-    console.log("no one to report to (no live parent or lead this machine can see): keep the result file and say so in your last message");
-    return;
+  return basename(t.argv[i] ?? "") === program(t.status.app);
+}
+function deliver(m, task, target, kind, message, saved = false, previous = false) {
+  const id = receiptId();
+  const to = incarnation(target);
+  const address = target?.address;
+  const role = target?.labels?.["task.role"];
+  const state = stateOf(target);
+  const entry = { at: Date.now(), task, to, kind, saved, turn: m.t.turn };
+  const record = state => mark(m, "tower.tx.", [[id, { ...entry, state }]]);
+  const keep = kind === "report" ? " Keep the result and give its location in your final answer." : "";
+  const stop = why => fail(`${id} unsent. ${why}.${keep}`);
+  if (!to || target.labels["task.ask"] || !["working", "idle", "done"].includes(state) ||
+      (state === "done" && !direct(target))) {
+    if (!record("unsent")) stop("No receipt recorded");
+    stop("No verified, available recipient");
   }
-  const r = hc(["send", to, args[0].trim()]);
-  if (r.code !== 0) fail(`not sent to ${to}: ${r.err || r.out}; keep the result file and say so`);
-  console.log(`reported to ${to}${to === unread ? " (a parent this machine can't read)" : ""}`);
+  // An interruption after this point must leave an unknown outcome, never an invitation to replay.
+  if (!record("unknown")) stop("No receipt recorded");
+  const sender = get(m.address);
+  const scope = ["task.id", "task.role", "task.was", "task.area", "task.project", "tower.eye", "tower.area"];
+  if (!isAgent(sender) || sender.address !== m.address || sender.created_ms !== m.t.created_ms ||
+      sender.pid !== m.t.pid || sender.turn !== m.t.turn || scope.some(key => sender.labels?.[key] !== m.labels[key])) {
+    if (sender?.address === m.address && sender.created_ms === m.t.created_ms) record("unsent");
+    stop("Sender changed before delivery");
+  }
+  const now = get(address);
+  if (!(previous ? predecessor(now, task) : isCurrent(now, task, role)) || now.address !== address || incarnation(now) !== to ||
+      now.pid !== target.pid || now.turn !== target.turn || now.parent !== target.parent || now.labels["task.ask"] ||
+      now.labels["task.area"] !== target.labels["task.area"] || now.labels["task.project"] !== target.labels["task.project"] ||
+      stateOf(now) !== state || (state === "done" && !direct(now)) || !foregroundAgent(now, true)) {
+    record("unsent");
+    stop("Recipient changed or foreground agent unverifiable");
+  }
+  const guard = state === "done" ? [] : ["--if", state];
+  const body = message + `\n\n[Tower receipt. On reading run ${SELF} ack ${id}]`;
+  const sent = spawnSync("hc", ["send", ...guard, "--", address, body],
+    { encoding: "utf8", timeout: 95000, killSignal: "SIGKILL" });
+  if (sent.status !== 0) {
+    let kind;
+    try { kind = JSON.parse(sent.stderr).error.kind; } catch {}
+    if (kind === "blocked" || kind === "status_mismatch") {
+      record("unsent");
+      stop("hc refused before paste");
+    }
+    fail(`${id} delivery unknown. Check before any retry.${keep}`);
+  }
+  const tracked = record("submitted");
+  console.log(`${id} submitted to ${address}. Read unconfirmed.${tracked ? "" : " Receipt update failed. Do not resend."}`);
+}
+
+function report(args) {
+  const file = args[0] === "--result" ? args.splice(0, 2)[1] : null;
+  if (args.length !== 1 || !args[0].trim()) fail('report [--result <file>] "<one plain sentence>"', 2);
+  if (file !== null) {
+    try {
+      if (!file || safeLine(resolve(file)) !== resolve(file) || !statSync(file).isFile()) throw new Error();
+      accessSync(file, constants.R_OK);
+    } catch { fail("report --result needs a readable local result file", 2); }
+  }
+  const m = me();
+  const task = m.labels["task.id"];
+  if (!task || !isCurrent(m.t, task, "worker")) fail("only a current worker can report");
+  const p = m.t.parent;
+  let target = isAddress(p) && p !== m.address ? get(p) : null;
+  if (target?.address !== p || !(isCurrent(target, task, "worker") || isCurrent(target, task, "lead"))) {
+    const leads = ls(`task.id=${task}`, "task.role=lead").filter(isAgent);
+    const address = leads.length === 1 && leads[0].address;
+    const t = isAddress(address) && address !== m.address && get(address);
+    target = t && t.address === address && isCurrent(t, task, "lead") ? t : null;
+  }
+  deliver(m, task, target, "report", args[0].trim() + (file ? " " + resolve(file) : ""), Boolean(file));
+}
+
+function send(args) {
+  const [task, address, words] = args;
+  if (args.length !== 3 || !/^[\w.-]+$/.test(task) || !isAddress(address) || !words.trim())
+    fail('send <task-id> <full-address> "<words>"', 2);
+  const m = me();
+  if (!isAgent(m.t) || m.address === address || m.labels["task.was"]) fail("no current sender");
+  const t = get(address);
+  if (m.labels["tower.eye"] === "1") {
+    const area = process.env.TOWER_AREA;
+    const list = areas();
+    if (!area || m.labels["tower.area"] !== area || !list?.some(a => a.id === area) ||
+        !isCurrent(t, task, "lead") || areaOf(list, machineOf(address), t.labels["task.area"]) !== area)
+      fail("no current lead verified in this Eye's area");
+    const leads = ls(`task.id=${task}`, "task.role=lead").filter(isAgent);
+    if (leads.length !== 1 || leads[0].address !== address) fail("no unique visible lead");
+  } else if (!isCurrent(t, task, "worker") || !(isCurrent(m.t, task, "lead") ||
+      (isCurrent(m.t, task, "worker") && t.parent === m.address))) {
+    fail("send only to your task's worker or your own child");
+  }
+  if (t.address !== address) fail("recipient address mismatch");
+  deliver(m, task, t, "message", words);
 }
 
 // ── handover ──
-// The earlier lead your first message names, else the newest earlier lead of the task.
-const handoverWords = (me) => `A new lead, ${me}, leads this task now. Save a chain link with where the task stands, what waits on the person, which workers run and what each was asked. Then hc send ${me} one message: the chain's name and your open question to the person, if any. Then clear your task.ask and stop leading for good: start nothing, send nothing on your own. One duty stays: pass every worker's report that reaches you on to ${me} unchanged (hc send ${me} "<the report>"). Whoever else writes to you about this task, tell them ${me} leads it.`;
+// A replacement stays on the task's machine. Never address a predecessor by name or by
+// the old task id alone. An outgoing lead may only pass the handoff or a report onward.
+const predecessor = (t, task) => isAgent(t) && t.labels?.["task.id"] === task &&
+  t.labels["task.role"] === "worker" && t.labels["task.was"] === "lead";
+function soleLead(task, address) {
+  const leads = ls(`task.id=${task}`, "task.role=lead").filter(isAgent);
+  return leads.length === 1 && leads[0].address === address;
+}
+function relay(args) {
+  const [address, words] = args;
+  const m = me();
+  if (args.length !== 2 || !isAddress(address) || machineOf(address) || !words.trim())
+    fail('relay <successor> "<words>"', 2);
+  if (!m.task || !predecessor(m.t, m.task) || !soleLead(m.task, address)) fail("No verified handover to this lead.");
+  const t = get(address);
+  if (!isCurrent(t, m.task, "lead") || t.address !== address) fail("The successor changed.");
+  deliver(m, m.task, t, "message", words);
+}
+const handoverWords = (me) => `A new lead, ${me}, leads this task now. Save a chain link with where the task stands, what waits on the person, which workers run and what each was asked. Use ${SELF} relay ${me} "<chain, branch and open question, if any>". Clear your task.ask and stop leading permanently. Start nothing. Use the same relay to pass on incoming worker reports unchanged. Direct other inquiries to ${me}.`;
 async function handover(args) {
   const { opts, rest } = parse(args, ["--timeout"]);
+  if (rest.length > 1 || (rest.length && (!isAddress(rest[0]) || machineOf(rest[0]))))
+    fail("handover [<local address>] [--timeout <s>]", 2);
   const limit = seconds(opts.timeout, 100);
   const m = me();
   const task = needTask(m);
+  if (!isCurrent(m.t, task, "lead") || !soleLead(task, m.address)) fail("Only the task's current lead can request a handover.");
   const fallback = `go on from the task's terminals (${SELF} tasks ${task}) and the chain named after the task id, and say so in your first report`;
   const old = rest[0]
-    ?? ls(`task.id=${task}`).filter((t) => t.address !== m.address && t.state === "live").map(withLabels)
+    ?? ls(`task.id=${task}`).filter((t) => isAddress(t.address) && !machineOf(t.address) && t.address !== m.address && t.state === "live").map(withLabels)
       .filter((t) => t.labels["task.was"] === "lead").sort((a, b) => numberOf(b.address) - numberOf(a.address))[0]?.address;
   const t = old && get(old);
-  if (!t || !isAgent(t)) {
-    console.log(`${old ? `${old} runs no agent` : "no earlier lead runs"}: ${fallback}`);
+  if (!t || !predecessor(t, task) || t.address !== old || old === m.address) {
+    console.log(`${old ? `${old} is not a verified former lead` : "no earlier lead runs"}: ${fallback}`);
     return;
   }
   if (stateOf(t) === "blocked") {
     console.log(`${old} is blocked on the person: send it nothing; ask the person (ask) to answer or end it and tell you; meanwhile ${fallback}`);
     return;
   }
-  const r = hc(["send", old, handoverWords(m.address)]);
-  if (r.code !== 0) fail(`not sent to ${old}: ${r.err || r.out}`);
+  if (t.labels["task.ask"] || (stateOf(t) === "done" && !direct(t)) || !["idle", "working", "done"].includes(stateOf(t)))
+    return console.log(`${old} is not safe to contact: ${fallback}`);
+  deliver(m, task, t, "message", handoverWords(m.address), false, true);
   // hc waits for the turn the send started; its answer to you ends the wait first.
   const deadline = Date.now() + limit * 1000;
   for (;;) {
@@ -673,86 +897,229 @@ async function handover(args) {
         }
       });
     });
-    if (w?.reason === "message") return console.log(`asked ${old}; a message reached you${w.from ? ` from ${w.from}` : ""}: read it, and load the chain it names`);
+    if (w?.reason === "message") return console.log(w.from === old
+      ? `asked ${old}; a message reached you from ${old}: read it, and load the chain it names`
+      : `asked ${old}; a different or unidentified message arrived. Handover unconfirmed. ${fallback}`);
     if (w?.reason === "timeout" && Date.now() < deadline) continue;
     if (w?.reason === "timeout" || !w) return console.log(`asked ${old}; no answer in ${limit} s: ${fallback}; if its answer comes later, load the chain it names`);
     if (w.reason === "exit") return console.log(`asked ${old}; it ended without answering: ${fallback}`);
-    return console.log(`asked ${old}; it finished its turn (${w.status ?? "no status"}): its answer is in your messages; if none came, hc read ${old}, and else ${fallback}`);
+    return console.log(`asked ${old}; it finished its turn (${w.status ?? "no status"}): check your messages; if none came, hc read ${old}, and else ${fallback}`);
   }
 }
 
 // ── tasks ──
-// The settings' areas ($TOWER_CONFIG): a lead's area is its task.area if the settings have it, else
-// its machine's, else the default one (as the list shows it).
-function areas() {
-  try {
-    const own = JSON.parse(readFileSync(process.env.TOWER_CONFIG, "utf8"));
-    return own.areas ?? own.activities ?? null;
-  } catch {
-    return null;
+// The CLI list drops labels. A single core snapshot avoids one get and one list per task.
+// Never print the raw response: it includes launch arguments, working folders and other areas.
+function snapshot() {
+  const request = { jsonrpc: "2.0", id: 1, method: "terminal.list", params: { all: true } };
+  const r = spawnSync("hc", ["connect"], { encoding: "utf8", input: JSON.stringify(request) + "\n",
+    timeout: 8000, killSignal: "SIGKILL", maxBuffer: 64 << 20 });
+  const bad = () => fail("Task list unavailable or incomplete. Check the core and connections before routing.");
+  if (r.status !== 0) bad();
+  let packet;
+  try { packet = JSON.parse(r.stdout); } catch { bad(); }
+  const { terminals, machines, hidden_finished: hidden } = packet?.result ?? {};
+  if (packet?.id !== 1 || packet.jsonrpc !== "2.0" || packet.error || !Array.isArray(terminals) ||
+      !Array.isArray(machines) || (hidden != null && hidden !== 0)) bad();
+  const seen = new Set();
+  for (const t of terminals) {
+    if (!isAddress(t?.address) || seen.has(t.address) || !["live", "finished"].includes(t.state) ||
+        !t.labels || typeof t.labels !== "object" || Array.isArray(t.labels) ||
+        Object.values(t.labels).some(v => typeof v !== "string") ||
+        (t.status != null && !["idle", "done", "working", "blocked", "error"].includes(t.status.state))) bad();
+    seen.add(t.address);
   }
-}
-function areaOf(list, machine, area) {
-  if (!list?.length) return area ?? null;
-  return (list.find((a) => a.id === area) ?? list.find((a) => machine && a.machines?.includes(machine)) ?? list.find((a) => a.default) ?? list[0]).id;
+  if (machines.some(m => typeof m?.name !== "string" || typeof m.state !== "string")) bad();
+  return { terminals, machines };
 }
 
-function taskTerminals(id) {
-  const all = lsAll(`task.id=${id}`);
-  if (!all.length) return console.log(`no terminal of task ${id}`);
-  for (const t of all.sort((a, b) => numberOf(a.address) - numberOf(b.address))) {
-    const l = get(t.address)?.labels ?? {};
-    const role = l["task.was"] === "lead" ? "earlier lead" : l["task.role"] ?? "member";
-    const state = t.state === "live" ? stateOf(t) ?? (t.agent ? "starting" : "no agent") : "ended";
-    console.log(`${t.address}${t.name ? ` (${t.name})` : ""} · ${role} · ${state}${l["task.ask"] ? ` · asks: ${l["task.ask"]}` : ""}`);
+function areas() {
+  if (!process.env.TOWER_CONFIG) return null;
+  let cfg;
+  try { cfg = JSON.parse(readFileSync(process.env.TOWER_CONFIG, "utf8")); } catch {}
+  const list = cfg?.areas ?? cfg?.activities;
+  if (!Array.isArray(list) || !list.length || list.some(a => !a || typeof a.id !== "string" || !a.id ||
+      (a.machines != null && (!Array.isArray(a.machines) || a.machines.some(m => typeof m !== "string")))) ||
+      new Set(list.map(a => a.id)).size !== list.length)
+    fail("Cannot verify Tower areas. Check TOWER_CONFIG.");
+  return list;
+}
+function areaOf(list, machine, area) {
+  if (!list) return area ?? null;
+  return (list.find(a => a.id === area) ?? list.find(a => machine && a.machines?.includes(machine)) ??
+    list.find(a => a.default) ?? list[0]).id;
+}
+
+const safeLine = s => String(s).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ");
+// Only the explicit model switch of a direct launch. Never echo a command, prompt or settings.
+function modelChoice(t) {
+  const argv = t.argv;
+  if (!Array.isArray(argv) || argv.some(a => typeof a !== "string")) return "";
+  let i = 0;
+  if (basename(argv[0] ?? "") === "env") {
+    i++;
+    while (/^[A-Za-z_]\w*=/.test(argv[i])) i++;
   }
+  const exe = basename(argv[i++] ?? "");
+  if (!["codex", "claude", "agy", "pi"].includes(exe)) return "";
+  for (; i < argv.length && argv[i] !== "--"; i++) {
+    const model = /^(?:-m|--model)$/.test(argv[i]) ? argv[i + 1] : argv[i].match(/^--model=(.+)$/)?.[1];
+    if (model && /^(?:gpt-\d|o\d|claude-|gemini-|opus|sonnet|haiku|fable|mythos|neon)[\w.-]{0,64}$/i.test(model))
+      return " · requested " + model;
+  }
+  return "";
+}
+
+function deliveryIndex(terminals, owner) {
+  const targets = new Map(), byTask = new Map();
+  for (const t of terminals) {
+    const key = incarnation(t);
+    if (key) targets.set(key, targets.has(key) ? null : t);
+  }
+  function add(task, at, text, pending) {
+    if (!byTask.has(task)) byTask.set(task, []);
+    byTask.get(task).push({ at, text, pending });
+  }
+  for (const t of terminals) {
+    const l = t.labels;
+    const brief = l["tower.brief"];
+    if (l["task.role"] === "worker" && ID.test(brief)) {
+      const acked = received(t, brief);
+      add(l["task.id"], t.created_ms, `brief ${t.address} ${acked ? "acknowledged" : "read unconfirmed"} ${brief}`, !acked);
+    }
+    for (const [k, value] of Object.entries(l)) {
+      if (!k.startsWith("tower.tx.")) continue;
+      const id = k.slice(9);
+      let tx;
+      try { tx = JSON.parse(value); } catch { continue; }
+      if (!ID.test(id) || !Number.isSafeInteger(tx?.at) || !["report", "message"].includes(tx.kind) ||
+          !["submitted", "unsent", "unknown"].includes(tx.state) || typeof tx.task !== "string") continue;
+      const u = targets.get(tx.to);
+      const target = u?.labels["task.id"] === tx.task ? u : null;
+      if (l["task.id"] !== tx.task && !(l["tower.eye"] === "1" && target &&
+          l["tower.area"] && l["tower.area"] === owner(target))) continue;
+      const acked = tx.state !== "unsent" && received(target, id, tx.at);
+      const state = acked ? "acknowledged" : tx.state === "submitted" ? "submitted, read unconfirmed" : tx.state;
+      const route = `${t.address}${target ? " → " + target.address : ""}`;
+      add(tx.task, tx.at, `${tx.kind} ${route} ${state}${tx.saved === true ? ", file saved" : ""} ${id}`, !acked);
+    }
+  }
+  return byTask;
 }
 
 function tasks(args) {
-  const want = args[0] ?? null;
   const list = areas();
-  // Not an area of the settings, but a task's id: every terminal of that task.
-  if (want && !list?.some((a) => a.id === want) && lsAll(`task.id=${want}`).length) return taskTerminals(want);
-  const inArea = (t, area) => !want || areaOf(list, machineOf(t.address), area) === want;
-  const live = ls("task.role=lead").filter((t) => t.state === "live").map(withLabels);
-  const leads = live.filter((t) => inArea(t, t.labels["task.area"]));
-  const rows = [];
-  const membersOf = new Map(live.map((l) => [l.labels["task.id"], ls(`task.id=${l.labels["task.id"]}`).filter((t) => t.state === "live")]));
-  const known = new Set([...membersOf.values()].flat().map((t) => t.address));
-  for (const l of leads) {
-    const id = l.labels["task.id"];
-    const members = membersOf.get(id).filter((t) => t.address !== l.address);
-    const blocked = [l, ...members].filter((t) => t.status === "blocked").map((t) => t.address);
-    const working = [l, ...members].filter((t) => t.status === "working").length;
-    const ask = l.labels["task.ask"];
-    const group = ask || blocked.length ? "Needs you" : working ? "Working" : l.status === "done" ? "Done" : "Idle";
-    const bits = [`${id} · ${l.labels["task.title"] || "New task"}`, `lead ${l.address} ${l.status ?? "no agent"}`,
-      ...(ask ? [`asks: ${ask}`] : []), ...(blocked.length ? [`blocked: ${blocked.join(" ")}`] : []),
-      ...(members.length ? [`${members.length} more, ${working - (l.status === "working" ? 1 : 0)} working`] : []),
-      ...(l.labels["task.project"] ? [`project ${l.labels["task.project"]}`] : []), ...(!want && l.labels["task.area"] ? [`area ${l.labels["task.area"]}`] : [])];
-    rows.push({ group, text: bits.join(" · ") });
+  const eye = process.env.TOWER_AREA || undefined;
+  const { opts, rest } = parse(args, ["--area", "--task", "--peer"]);
+  if (rest.length === 1 && !args[0].startsWith("-") && args.length === 1)
+    opts[list?.some(a => a.id === rest[0]) ? "area" : "task"] = rest[0];
+  else if (rest.length || Object.keys(opts).length * 2 !== args.length)
+    fail("tasks [--area ID] [--task ID] [--peer machine/tN]", 2);
+  if (opts.peer != null && (!opts.task || !peerAddress.test(opts.peer) || opts.area || eye))
+    fail("--peer needs your own --task and an exact remote worker address", 2);
+  const area = opts.area ?? eye;
+  if ((eye && area !== eye) || (area != null && !list?.some(a => a.id === area)) ||
+      (opts.task != null && !/^[\w.-]+$/.test(opts.task))) fail("Unknown or out-of-scope Tower area or task", 2);
+  const { terminals, machines } = snapshot();
+  const self = terminals.find(t => t.address === process.env.HC_TERMINAL_ID);
+  if (self?.labels["tower.eye"] === "1" && (!eye || self.labels["tower.area"] !== eye))
+    fail("Cannot verify this Eye's area. Check TOWER_AREA.");
+  if (opts.peer) {
+    if (!isCurrent(self, opts.task, "lead") || terminals.some(t => t !== self && isCurrent(t, opts.task, "lead")))
+      fail("Only the current lead can include an incoming peer.");
+    const listed = terminals.find(t => t.address === opts.peer);
+    const t = listed ?? get(opts.peer);
+    if (!isCurrent(t, opts.task, "worker") || t.address !== opts.peer || !incarnation(t) ||
+        !["working", "done", "blocked", "idle", "error"].includes(t.status?.state) ||
+        (t.labels["task.area"] && t.labels["task.area"] !== self.labels["task.area"]) ||
+        (t.labels["task.project"] && t.labels["task.project"] !== self.labels["task.project"])) {
+      if (listed && listed.labels["task.id"] === opts.task) fail("Cannot verify this worker in your task.");
+      console.log("Partial view. Requested worker unavailable or unverified. Check the connection.");
+    } else if (!listed) terminals.push(t);
   }
-  // Workers whose task has no live lead: its lead ended while they run.
-  const orphans = new Map();
-  for (const w of ls("task.role=worker").filter((t) => t.state === "live" && !known.has(t.address)).map(withLabels)) {
-    const id = w.labels["task.id"];
-    if (id) orphans.set(id, [...(orphans.get(id) ?? []), w]);
+  const owner = t => areaOf(list, machineOf(t.address), t.labels["task.area"]);
+  const groups = new Map(), rows = [];
+  const deliveries = deliveryIndex(terminals, owner);
+  for (const t of terminals) {
+    const id = t.labels["task.id"];
+    if (!id || (opts.task && opts.task !== id)) continue;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(t);
   }
-  for (const [id, ws] of orphans) {
-    const gone = lsAll(`task.id=${id}`, "task.role=lead").map(withLabels).sort((a, b) => numberOf(b.address) - numberOf(a.address))[0];
-    if (!inArea(gone ?? ws[0], gone?.labels["task.area"])) continue;
-    const working = ws.filter((t) => t.status === "working").length;
-    rows.push({ group: "Needs you", text: `${id} · ${gone?.labels["task.title"] || "New task"} · its lead has ended · ${ws.length} workers live, ${working} working: ${ws.map((t) => t.address).join(" ")}` });
+  const expected = list?.filter(a => !area || a.id === area).flatMap(a => a.machines ?? []).filter(Boolean) ?? [];
+  const offline = new Set(expected.filter(m => !machines.some(x => x.name === m && x.state === "connected")));
+  const remote = machines.filter(m => !area || areaOf(list, m.name) === area);
+  for (const m of remote) if (m.state !== "connected") offline.add(m.name);
+  if (offline.size) console.log(`Partial view. Unavailable: ${[...offline].map(safeLine).join(", ")}`);
+  // A connected peer can miss hc's own reply deadline and silently drop out of a list.
+  const seen = new Set(terminals.map(t => machineOf(t.address)));
+  const empty = remote.filter(m => m.state === "connected" && !seen.has(m.name));
+  if (empty.length) console.log(`Partial view. Empty or missing reply from: ${empty.map(m => safeLine(m.name)).join(", ")}`);
+  if (remote.length || expected.length) console.log("Remote listings are best effort. A missing row does not prove a task ended.");
+  let uncertain = false;
+  for (const [id, all] of groups) {
+    const leaders = all.filter(t => t.labels["task.role"] === "lead" && !t.labels["task.was"]);
+    const live = leaders.filter(t => t.state === "live");
+    if (area && leaders.length && leaders.every(t => owner(t) !== area)) continue;
+    // Workers may run on another machine. An explicit conflicting area is different.
+    const conflict = area && all.some(t => t.labels["task.area"] && owner(t) !== area);
+    if (live.length > 1 || conflict || (area && (!leaders.length || leaders.some(t => owner(t) !== area)))) {
+      uncertain = true;
+      continue;
+    }
+    const lead = live[0] ?? leaders.sort((a,b) => b.created_ms - a.created_ms)[0];
+    const events = (deliveries.get(id) ?? []).sort((a,b) => b.at - a.at);
+    if (opts.task) {
+      for (const t of all.sort((a,b) => numberOf(a.address) - numberOf(b.address))) {
+        const l = t.labels;
+        const role = l["task.was"] === "lead" ? "earlier lead" : l["task.role"] ?? "member";
+        const state = t.state === "live" ? stateOf(t) ?? "no agent" : "ended";
+        const app = t.status?.app;
+        const agent = ["codex", "claude", "pi", "agy"].includes(program(app)) ? " · " + app : "";
+        console.log(safeLine(`${t.address}${t.name ? " (" + t.name + ")" : ""} · ${role} · ${state}${agent}${modelChoice(t)}${l["task.ask"] ? " · asks: " + l["task.ask"] : ""}`));
+      }
+      for (const e of events) console.log(safeLine(e.text));
+      return;
+    }
+    const active = all.filter(t => t.state === "live");
+    if (!active.length) continue;
+    const workers = active.filter(t => t.labels["task.role"] === "worker" && !t.labels["task.was"]);
+    if (!live.length && !workers.length) continue;
+    const blocked = active.filter(t => stuck(stateOf(t))).map(t => t.address);
+    const working = active.filter(t => stateOf(t) === "working").length;
+    const l = lead?.labels ?? {};
+    const ask = l["task.ask"];
+    const group = !live.length || ask || blocked.length ? "Needs you" : working ? "Working" : stateOf(lead) === "done" ? "Done" : "Idle";
+    const bits = [`${id} · ${l["task.title"] || "New task"}`];
+    if (!live.length) {
+      bits.push(lead ? "its lead has ended" : "no lead visible",
+        `${workers.length} workers live, ${working} working: ${workers.map(t => t.address).join(" ")}`);
+    } else {
+      bits.push(`lead ${lead.address} ${stateOf(lead) ?? "no agent"}`);
+      if (ask) bits.push(`asks: ${ask}`);
+      if (active.length > 1) bits.push(`${active.length - 1} more, ${working - (stateOf(lead) === "working" ? 1 : 0)} working`);
+    }
+    if (blocked.length) bits.push(`blocked: ${blocked.join(" ")}`);
+    if (l["task.project"]) bits.push("project " + l["task.project"]);
+    if (!area && l["task.area"]) bits.push("area " + l["task.area"]);
+    if (events.length) {
+      const pending = events.filter(e => e.pending);
+      bits.push(events[0].text);
+      if (pending.length && !events[0].pending) bits.push(pending[0].text);
+      if (pending.length > 1) bits.push(`${pending.length} unconfirmed or unsent`);
+    }
+    rows.push({ group, text: safeLine(bits.join(" · ")) });
   }
-  if (!rows.length) return console.log(want ? `no task in ${want}` : "no tasks");
+  if (uncertain) console.log("Partial view. Some tasks have no unambiguous owner. Check connections before routing.");
+  if (!rows.length) return console.log(opts.task ? "No such task visible here." : "No tasks visible here.");
   for (const g of ["Needs you", "Working", "Done", "Idle"]) {
-    const in_ = rows.filter((r) => r.group === g);
-    if (in_.length) console.log(`${g}\n${in_.map((r) => `  ${r.text}`).join("\n")}`);
+    const lines = rows.filter(r => r.group === g).map(r => "  " + r.text);
+    if (lines.length) console.log([g, ...lines].join("\n"));
   }
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const run = { ask, title, spawn: spawnWorker, review, wait, finding, report, handover, tasks }[cmd];
+const run = { ask, title, spawn: spawnWorker, review, wait, finding, send, ack, report, handover, relay, tasks }[cmd];
 if (!run) {
   console.log(USAGE);
   process.exit(cmd && cmd !== "help" ? 2 : 0);
