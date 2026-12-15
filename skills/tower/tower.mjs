@@ -7,16 +7,21 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
+import { preferences, policy, lookup } from "./workers.mjs";
+import { observedModel, validModel } from "./observed.mjs";
 
 const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
   ask "<sentence>"        ask the person (task.ask); ask --clear takes it back
   title "<Name>"          name your task once (never over a name from the person or the Eye)
-  spawn <role> [--on <machine>] [--cwd <dir>] [--agent "<command>"] "<brief>"
-                          start a worker of your task and look at it once
+  workers [--on <machine>] [--refresh] [--json]
+                          inspect effective worker preferences or refresh their model lists
+  spawn <role> [--on <machine>] [--cwd <dir>] [--agent "<command>" | --use <profile>]
+         [--dry-run] "<brief>"
+                          start one worker or preview the choice without a launch
   review <base> <new-folder> "<case and scope>" [--repo path] [--page-agent "<command>"]
-         [--review-agent "<command>"] [--browser <offline-wrapper> | --no-preview]
+         [--with-reviewer | --review-agent "<command>"] [--browser <offline-wrapper> | --no-preview]
          [--no-defaults] [--dry-run]
-                          local feature, base..HEAD. You review unless --review-agent is given.
+                          local feature, base..HEAD. You review unless a reviewer is explicitly requested.
   wait [--pending t2,box/t3] [--timeout <s>]   watch working workers and outstanding assignments
   finding "<short concrete evidence>"   optional provisional finding for the local lead, then continue review
   send <task-id> <address> "<words>"   route to a verified lead or worker
@@ -170,7 +175,7 @@ function agentArgv(agent) {
 // argv and what the worker gets in its env so it can spawn the same way on its own machine.
 function workerArgv(agent, remote) {
   agent ??= process.env.TOWER_WORKER ? null : process.env.TOWER_AGENT || null;
-  if (agent) return { argv: agentArgv(agent), env: { TOWER_AGENT: agent } };
+  if (agent !== null) return { argv: agentArgv(agent), env: { TOWER_AGENT: agent } };
   const script = process.env.TOWER_WORKER;
   if (!script) fail("no workers' command in your environment ($TOWER_WORKER): give --agent \"<command>\"", 2);
   // The script lives on this machine only; elsewhere its body runs (it trusts an agy worker's folder
@@ -187,11 +192,159 @@ function cwdWhy(dir, remote) {
   return null;
 }
 
+// Bind project settings to the original lead folder, never the shell's working directory.
+function workerPolicy(m, on, force = false, named = false) {
+  if (on !== undefined && !/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(on)) fail("invalid worker machine", 2);
+  const cfg = preferences();
+  if (!cfg) return null;
+  let t = m?.t;
+  if (!named && !on && t?.labels?.["task.role"] === "worker" && (cfg.areas || cfg.projects)) {
+    const leads = ls("task.id=" + needTask(m), "task.role=lead");
+    t = leads.length === 1 && !machineOf(leads[0].address) ? get(leads[0].address) : null;
+    if (!isCurrent(t, m.task, "lead")) fail("Cannot verify worker preferences for this lead.", 2);
+  }
+  const owner = { on, project: t?.labels?.["task.project"], area: t?.labels?.["task.area"], cwd: t?.cwd };
+  return { ...policy(cfg, owner, force), owner };
+}
+
+function assignment(agent, role, options, fallback) {
+  if (agent !== undefined) return { command: agent };
+  const match = options && lookup(options.layers, role);
+  // A pre-existing project artist is more specific than an area or machine default.
+  if (fallback && match?.source !== "project") return { command: fallback, legacy: true };
+  return options?.choose(role) ?? {};
+}
+
+function workerOptions(args, options) {
+  try {
+    const parsed = parseArgs({ args, options, allowPositionals: true, tokens: true });
+    const names = parsed.tokens.filter((t) => t.kind === "option").map((t) => t.name);
+    if (new Set(names).size !== names.length) fail("give each worker flag once", 2);
+    return parsed;
+  } catch {
+    fail("Invalid worker arguments. See tower help.", 2);
+  }
+}
+
+function showWorkers(args) {
+  const flag = { type: "boolean" };
+  const { values, positionals } = workerOptions(args, { on: { type: "string" }, refresh: flag, json: flag });
+  if (positionals.length) fail("workers [--on machine] [--refresh] [--json]", 2);
+  const m = process.env.HC_TERMINAL_ID ? me() : null;
+  const options = workerPolicy(m, values.on, values.refresh);
+  const keys = new Set(options?.layers.flatMap(([, rules]) => Object.keys(rules ?? {})));
+  if (options) keys.add("default");
+  const rows = [],
+    errors = new Set();
+  for (const role of [...keys].sort()) {
+    try {
+      const picked = options.choose(role);
+      rows.push({ role, ...(picked?.info ?? inheritedChoice()) });
+    } catch (e) {
+      rows.push({ role, error: e.message });
+      errors.add(e.message);
+    }
+  }
+  // Old review-only choices can differ from a standalone page worker.
+  const owner = options?.owner ?? { project: m?.labels["task.project"], cwd: m?.t.cwd };
+  const artist = !values.on && reviewDefaults(owner.project, owner.cwd).pageAgent;
+  if (artist && (!options || lookup(options.layers, "page")?.source !== "project"))
+    rows.push({ role: "review page", source: "review project", requestedModel: requestedModel(artist) });
+  const profiles = options?.profiles ?? [];
+  if (values.refresh && !values.on) {
+    for (const name of profiles) {
+      try {
+        options.choose("default", name);
+      } catch (e) {
+        errors.add(e.message);
+      }
+    }
+  }
+  const catalogs = [...(options?.sources.values() ?? [])];
+  if (values.json) {
+    console.log(JSON.stringify({ roles: rows, profiles, catalogs, errors: [...errors] }, null, 2));
+  } else {
+    if (!rows.length) console.log("No matching preferences. Inherit the ordinary worker.");
+    for (const r of rows) {
+      if (r.error) console.log(`${r.role} · unavailable`);
+      else
+        console.log(
+          `${r.role} · ${r.profile ? r.profile + " → " : ""}${r.requestedModel ?? "ordinary worker"} · ${r.source}`
+        );
+    }
+    if (profiles.length) console.log("Profiles · " + profiles.join(", "));
+    if (values.refresh || errors.size) {
+      for (const c of catalogs)
+        console.log(
+          `${c.client} · ${c.cached ? "cached" : "checked"} ${new Date(c.checked).toISOString()} · ${c.models.join(", ")}`
+        );
+    }
+    for (const e of errors) console.error(e);
+  }
+  if (errors.size) process.exitCode = 2;
+}
+
+function requestedModel(cmd) {
+  return cmd?.match(/(?:^|\s)(?:--model|-m)(?:=|\s+)([\w./-]+)(?=\s|$)/)?.[1] ?? null;
+}
+
+// Recognize the simple script written by the mod. Never evaluate an inherited script.
+function inheritedChoice() {
+  const script = process.env.TOWER_WORKER;
+  if (!script) return { source: "inherited agent", requestedModel: requestedModel(process.env.TOWER_AGENT) };
+  let id = null;
+  try {
+    const st = lstatSync(script);
+    if (st.isFile() && st.uid === process.getuid() && st.size < 4096) {
+      const match = /^#!\/bin\/sh\nexec ((?:claude|codex|agy|pi)[ \w.-]+) "\$@"\n?$/.exec(readFileSync(script, "utf8"));
+      id = requestedModel(match?.[1]);
+    }
+  } catch {}
+  return { source: "worker script", requestedModel: id };
+}
+
+function workerTarget(m, role, opts) {
+  const task = needTask(m);
+  if (!/^[a-z][a-z0-9-]*$/.test(role))
+    fail(`role "${role}": lowercase letters, digits and -, saying what the worker works on`, 2);
+  const name = `${task}-${role}`;
+  if (name.length > 32) fail(`${name} is longer than 32 characters; a shorter role`, 2);
+  if (opts.on !== undefined && !/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(opts.on)) fail("invalid worker machine", 2);
+  const remote = Boolean(opts.on);
+  const cwd = opts.cwd ?? (remote ? null : m.t.cwd);
+  const bad = cwdWhy(cwd, remote);
+  if (bad) fail(`not started: ${bad}`, 2);
+  return { task, name, cwd, remote, on: opts.on };
+}
+
 async function spawnWorker(args) {
-  const { opts, rest } = parse(args, ["--on", "--cwd", "--agent"]);
-  if (rest.length !== 2) fail('spawn <role> [--on <machine>] [--cwd <dir>] [--agent "<command>"] "<brief>"', 2);
-  const spec = workerSpec(me(), rest[0], rest[1], opts);
+  const str = { type: "string" };
+  const { values: opts, positionals: rest } = workerOptions(args, {
+    on: str,
+    cwd: str,
+    agent: str,
+    use: str,
+    "dry-run": { type: "boolean" },
+  });
+  const [role, brief] = rest;
+  if (
+    !(rest.length === 2 || (rest.length === 1 && opts["dry-run"])) ||
+    (brief !== undefined && !brief.trim()) ||
+    (opts.agent !== undefined && opts.use !== undefined)
+  )
+    fail('spawn <role> [--on machine] [--cwd dir] [--agent command | --use profile] [--dry-run] "<brief>"', 2);
+  const m = me();
+  const target = workerTarget(m, role, opts);
+  const options = opts.agent === undefined ? workerPolicy(m, opts.on, false, opts.use !== undefined) : null;
+  if (opts.use !== undefined && !options) fail("No worker profiles configured.", 2);
+  const picked = opts.use !== undefined ? options.choose(role, opts.use) : assignment(opts.agent, role, options);
+  const spec = workerSpec(target, brief ?? "", picked);
   const { name, cwd } = spec;
+  if (opts["dry-run"]) {
+    const selection =
+      picked.info ?? (opts.agent ? { source: "flag", requestedModel: requestedModel(opts.agent) } : inheritedChoice());
+    return console.log(JSON.stringify({ name, ...selection }, null, 2));
+  }
   const r = hc(spec.argv);
   if (r.code !== 0) fail(`not started: ${r.err || r.out}`);
   let address;
@@ -201,24 +354,53 @@ async function spawnWorker(args) {
     fail(`started, but hc said: ${r.out}`);
   }
   if (opts.on && !address.includes("/")) address = `${opts.on}/${address}`;
+  if (picked.info)
+    console.log(`${address} requested ${picked.info.requestedModel} (${picked.info.source} · ${picked.info.rule})`);
   const seen = await look(address);
   console.log(`started ${address} (${name}) in ${cwd}${opts.on ? ` on ${opts.on}` : ""}: ${seen}`);
 }
 
-function workerSpec(m, role, brief, opts, extra = {}) {
-  const task = needTask(m);
-  if (!/^[a-z][a-z0-9-]*$/.test(role)) fail(`role "${role}": lowercase letters, digits and -, saying what the worker works on`, 2);
-  const name = `${task}-${role}`;
-  if (name.length > 32) fail(`${name} is longer than 32 characters; a shorter role`, 2);
-  const remote = Boolean(opts.on);
-  const cwd = opts.cwd ?? (remote ? null : m.t.cwd);
-  const bad = cwdWhy(cwd, remote);
-  if (bad) fail(`not started: ${bad}`, 2);
-  const { argv, env } = workerArgv(opts.agent, remote);
+function workerSpec({ task, name, cwd, remote, on }, brief, { command, info }, extra = {}) {
+  const { argv, env } = workerArgv(command, remote);
   const vars = Object.entries({ ...env, ...extra }).map(([k, v]) => `${k}=${v}`);
   const ending = `\n\nOn reading run ${SELF} ack. When done or blocked run ${SELF} report --result <file> "<one plain sentence>" (omit --result if no file), then finish your turn. You are a worker on task ${task}; use the tower skill.`;
-  return { name, cwd, argv: ["run", "--bg", "--json", "--outlive-parent", "--label", `task.id=${task}`, "--label", "task.role=worker",
-    "--label", "tower.brief=" + receiptId(), "--name", name, "--cwd", cwd, ...(remote ? ["--on", opts.on] : []), "--", ...(vars.length ? ["env", ...vars] : []), ...argv, `${brief.trim()}${ending}`] };
+  return {
+    name,
+    cwd,
+    argv: [
+      "run",
+      "--bg",
+      "--json",
+      "--outlive-parent",
+      "--label",
+      `task.id=${task}`,
+      "--label",
+      "task.role=worker",
+      "--label",
+      "tower.brief=" + receiptId(),
+      ...(info
+        ? [
+            "--label",
+            "tower.choice=" +
+              JSON.stringify({
+                client: info.client,
+                model: info.requestedModel,
+                source: info.source,
+                rule: info.rule,
+              }),
+          ]
+        : []),
+      "--name",
+      name,
+      "--cwd",
+      cwd,
+      ...(remote ? ["--on", on] : []),
+      "--",
+      ...(vars.length ? ["env", ...vars] : []),
+      ...argv,
+      `${brief.trim()}${ending}`,
+    ],
+  };
 }
 
 // ── review ──
@@ -265,8 +447,9 @@ function reviewPlan(args) {
   const toggle = { type: "boolean" };
   const { values, positionals, tokens } = parseArgs({ args, tokens: true, allowPositionals: true, options: {
     repo: string, browser: string, "page-agent": string, "review-agent": string,
-    "no-preview": toggle, "no-defaults": toggle, "dry-run": toggle,
+    "no-preview": toggle, "no-defaults": toggle, "dry-run": toggle, "with-reviewer": toggle,
   } });
+  if (values["with-reviewer"] && values["review-agent"]) fail("choose --with-reviewer or --review-agent", 2);
   if (values.browser && values["no-preview"]) fail("choose --browser or --no-preview", 2);
   const flags = tokens.filter(t => t.kind === "option").map(t => t.name);
   if (new Set(flags).size !== flags.length) fail("give each review flag once", 2);
@@ -297,13 +480,15 @@ function reviewPlan(args) {
   const head = revision(repo, "HEAD");
   if (base === head) fail("base and HEAD are identical", 2);
   const profile = values["no-defaults"] ? {} : reviewDefaults(m.labels["task.project"], cwd);
-  const pageAgent = values["page-agent"] ?? profile.pageAgent;
+  const options = values["no-defaults"] || (values["page-agent"] && !values["with-reviewer"]) ? null : workerPolicy(m);
+  const pageChoice = assignment(values["page-agent"], "page", options, profile.pageAgent);
+  const pageAgent = pageChoice.command;
   const browser = values["no-preview"] ? null : values.browser ?? profile.browser;
   if (browser && (!browser.startsWith("/") || !executable(browser)))
     fail("--browser needs an absolute executable offline wrapper path", 2);
   const tag = createHash("sha256").update(out).digest("hex").slice(0, 8);
   const scope = `Inspect the committed change and necessary context at ${base}..${head} in ${repo}. Use both pinned revisions even if HEAD moves.\nShared case and scope: ${scenario}\nWork privately and offline. No project execution, tests, project edits, external actions, further delegation or reading the other worker's files.`;
-  const job = (role, agent, brief, env) => {
+  const job = (role, { command: agent, info }, brief, env) => {
     const configured = agent || process.env.TOWER_WORKER || process.env.TOWER_AGENT;
     const program = !agent && configured && executable(configured) ? configured : configured?.trim().split(/\s+/)[0];
     if (program?.includes("/") && !program.startsWith("/")) fail("use an absolute path for the worker command", 2);
@@ -312,18 +497,19 @@ function reviewPlan(args) {
     if (!program || !paths.some(executable)) fail(`missing local ${role} command. Give --${role}-agent`, 2);
     const folder = join(out, role);
     const prompt = `${brief}\n${scope}\nWrite only under ${folder}. Save your handoff in ${join(folder, "answer.md")}. Report its absolute path.`;
-    return { role, folder, prompt, spec: workerSpec(m, role + "-" + tag, prompt, { cwd, agent }, env) };
+    const target = workerTarget(m, role + "-" + tag, { cwd });
+    return { role, folder, prompt, info, spec: workerSpec(target, prompt, { command: agent, info }, env) };
   };
-  const jobs = [job("page", pageAgent,
+  const jobs = [job("page", pageChoice,
     "Only the visual walkthrough. Use explain. Draw the shared example through state and owners. Save walkthrough.html in your folder with source citations. No verdict. " +
       (browser ? "Use only the supplied offline CHROME_BIN for this page and inspect the final captures." : "Skip browser execution and mark the page unpreviewed.") +
       " Hand back just its path, checks and material gaps.", browser ? { CHROME_BIN: browser } : {})];
-  if (values["review-agent"]) jobs.push(job("review", values["review-agent"],
+  if (values["review-agent"] || values["with-reviewer"]) jobs.push(job("review", assignment(values["review-agent"], "review", options),
     "Own the written review only. Use validation-review. A parallel worker draws the walkthrough. Send one verified blocker early if found, then finish the review. Explain the intended change, then check design risks and give evidence, verdict, gaps and private drafts. Respect requests for one final reply. Leave the timeline on the page."));
   // Show intent without recording the command, credentials or other arguments.
   const page = {
-    agent: values["page-agent"] ? "flag" : profile.pageAgent ? "project" : "worker",
-    requestedModel: pageAgent?.match(/(?:^|\s)(?:--model|-m)(?:=|\s+)([\w./-]+)(?=\s|$)/)?.[1] ?? null,
+    agent: pageChoice.info?.source ?? (values["page-agent"] ? "flag" : pageChoice.legacy ? "project" : "worker"),
+    requestedModel: requestedModel(pageAgent),
     preview: !browser ? "off" : values.browser ? "flag" : "project",
   };
   return { jobs, out, cwd, repo, base, head, scenario, page, dry: values["dry-run"] };
@@ -335,6 +521,7 @@ async function review(args) {
   catch (e) { fail("review preflight failed: " + e.message, 2); }
   const { jobs, out, cwd, repo, base, head, scenario } = plan;
   const receipt = { cwd, repo, base, head, scenario, page: plan.page, workers: jobs.map(j => j.spec.name), reviewer: jobs.length === 1 ? "lead" : "worker" };
+  if (jobs.some(j => j.info)) receipt.choices = Object.fromEntries(jobs.filter(j => j.info).map(j => [j.role, j.info]));
   if (plan.dry) {
     console.log(JSON.stringify({ ...receipt, briefs: jobs.map(j => j.prompt) }, null, 2));
     return;
@@ -717,6 +904,18 @@ function mark(m, prefix, entries) {
   const changes = entries.map(([id, value]) => `${prefix}${id}=${JSON.stringify(value)}`);
   return hc(["label", m.address, ...changes, ...remove.map(k => k + "=")]).code === 0;
 }
+// This optional local check must never interfere with a receipt or a report.
+function recordModel(m) {
+  if (!m.labels["tower.choice"] || m.labels["tower.observed"] || !ID.test(m.labels["tower.brief"]) ||
+      m.address !== m.t.address || !isCurrent(m.t, m.task, "worker")) return;
+  try {
+    const { client } = JSON.parse(m.labels["tower.choice"]);
+    if (client !== program(m.t.status?.app) || !preferences()?.verify) return;
+    const id = observedModel(m.t, client);
+    if (id) spawnSync("hc", ["label", m.address, "tower.observed=" + id], { timeout: 1000, stdio: "ignore" });
+  } catch {}
+}
+
 function ack(args) {
   const m = me();
   if (!isAgent(m.t) || !m.labels["task.id"] || !["lead", "worker"].includes(m.labels["task.role"]) ||
@@ -726,6 +925,7 @@ function ack(args) {
   if (ids.length > 32 || ids.some(id => !ID.test(id))) fail("ack [receipt ...] or ack without arguments for the initial worker brief", 2);
   const unread = ids.filter(id => !received(m.t, id));
   if (unread.length && !mark(m, "tower.rx.", unread.map(id => [id, Date.now()]))) fail("could not record acknowledgement");
+  if (ids.includes(m.labels["tower.brief"])) recordModel(m);
   console.log(`acknowledged ${ids.join(" ")}`);
 }
 
@@ -801,6 +1001,7 @@ function report(args) {
   const m = me();
   const task = m.labels["task.id"];
   if (!task || !isCurrent(m.t, task, "worker")) fail("only a current worker can report");
+  recordModel(m);
   const p = m.t.parent;
   let target = isAddress(p) && p !== m.address ? get(p) : null;
   if (target?.address !== p || !(isCurrent(target, task, "worker") || isCurrent(target, task, "lead"))) {
@@ -951,8 +1152,23 @@ function areaOf(list, machine, area) {
 }
 
 const safeLine = s => String(s).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ");
-// Only the explicit model switch of a direct launch. Never echo a command, prompt or settings.
+// Never echo a command, prompt or settings. Client records describe the first turn only.
 function modelChoice(t) {
+  const raw = t.labels?.["tower.choice"];
+  if (raw) {
+    try {
+      const c = JSON.parse(raw);
+      if (["global", "area", "project", "remote", "flag"].includes(c.source) && /^[a-z][a-z0-9-]{0,30}$/.test(c.rule) &&
+          typeof c.model === "string" && /^[\w.-]{1,96}$/.test(c.model) && ["codex", "claude", "agy"].includes(c.client)) {
+        const requested = ` · requested ${c.model} (${c.source} · ${c.rule})`;
+        const id = t.labels["tower.observed"];
+        if (t.status?.app && program(t.status.app) !== c.client) return requested + " · different client";
+        if (!validModel(c.client, id)) return requested + " · unverified";
+        const matches = id === c.model || (c.client === "claude" && id.startsWith("claude-" + c.model + "-"));
+        return requested + ` · first turn ${id}${matches ? "" : " (different model)"}`;
+      }
+    } catch {}
+  }
   const argv = t.argv;
   if (!Array.isArray(argv) || argv.some(a => typeof a !== "string")) return "";
   let i = 0;
@@ -1119,10 +1335,11 @@ function tasks(args) {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const run = { ask, title, spawn: spawnWorker, review, wait, finding, send, ack, report, handover, relay, tasks }[cmd];
+const run = { ask, title, workers: showWorkers, spawn: spawnWorker, review, wait, finding, send, ack, report, handover, relay, tasks }[cmd];
 if (!run) {
   console.log(USAGE);
   process.exit(cmd && cmd !== "help" ? 2 : 0);
 }
-await run(args);
+try { await run(args); }
+catch (e) { fail(e.message, 2); }
 endChildren();

@@ -7,7 +7,7 @@ may lack a question. Done can mean a finished turn.
 
 A missing machine or failed lookup can hide a task or make its lead look gone.
 Check gaps with `tower tasks --task <task-id>` and `hc get --json -- <address>`
-if known. A requested model comes from an explicit launch flag. Verify actual model separately.
+if known. Distinguish the requested model from a recorded first turn. Flag unknowns.
 On reconnect distinguish submitted, acknowledged and file saved.
 Only acknowledgement confirms the recipient saw the message. A saved file
 existed at report time. Verify the result before declaring work complete.
@@ -34,8 +34,8 @@ For other areas name their Eye and keep task details private. Unsure if it's new
 For either launch, choose your area's matching recipe in `$TOWER_CONFIG`.
 For an explicit agent or model, check current `agents[].argv` and pass the matching
 agent ID. Ask before substituting. Otherwise omit the ID. A new task may use a
-remembered lead pick. This selects only the agent starting now. Leave future worker
-preferences in the person's words.
+remembered lead pick. This selects only the agent starting now. Leads apply their
+[saved worker choices](workers.md) and honor any overrides in the person's words.
 
 Read the launch JSON. Give the reason for `ok:false`. Report `starting:true` as starting.
 Completion won't wake you. Point to the task row. On timeout or uncertain send,

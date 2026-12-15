@@ -41,6 +41,10 @@ Without delegation, one reviewer handles both. If files are off limits or a page
 is unavailable, draw a labelled inline flow. Comment style follows project guidance
 or the optional private, untracked `~/.config/agent-system/review-style.md`.
 
+**Workers.** [Private preferences](skills/tower/workers.md) let `tower spawn build-api`
+select a model by role. `tower workers` previews the choices. Each client’s list
+refreshes on use. `tower review --with-reviewer` uses the saved reviewer too.
+
 **Handoffs.** `tower tasks --area <id>` reads one current snapshot via `hc connect`.
 `tower tasks --task <id>` shows the members and recent receipts. `tower send`
 and `tower report` record submission separately from the recipient’s `tower ack`.
@@ -74,7 +78,8 @@ images and print pages for legibility, overlap and correctness.
 **Tower uses fixed global helper paths** even with a project install. The client
 selects the guides separately.
 
-- On each participating machine, `~/.agents/skills/tower/` needs `SKILL.md`, `lead.md`, `eye.md` and `tower.mjs`.
+- On each participating machine, install the entire `skills/tower/` folder in
+  `~/.agents/skills/tower/`. The command imports its sibling modules.
 - Leads need `chains`. On the project’s home machine, `~/.agents/skills/chains/` needs `SKILL.md`, `details.md` and `chain.mjs`.
 
 One client is enough. Codex and pi each use these paths with `-g`. If your client installs

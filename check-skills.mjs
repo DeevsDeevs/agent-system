@@ -8,7 +8,7 @@ const catalog = {
   chains: ["chain.mjs", "details.md"],
   hc: ["peers.md", "remote.md"],
   "hc-flow": ["flow.md", "flow.mjs"],
-  tower: ["lead.md", "eye.md", "tower.mjs"],
+  tower: ["lead.md", "eye.md", "tower.mjs", "workers.mjs", "observed.mjs", "workers.md"],
   diagnose: ["recipes.md", "peek.mjs"],
   explain: ["orient.md", "visual.md", "visual.mjs", "example.json", "example-review.json",
     "example-full.json", "page.md", "page.mjs", "templates/page.html", "preview.mjs"],
