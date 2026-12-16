@@ -14,9 +14,13 @@ the assigned work to them.
 
 ## Feature reviews
 
-For a full feature review that needs a page and permits delegation, check the project plan
-for when to split. Review while a worker draws the walkthrough. Keep decisions, rechecks,
-small changes and usually fast reviews solo unless asked to split. Respect worker limits.
+Honor the [saved reviewer](workers.md) for all code reviews, rechecks, merge decisions
+and PR drafts. Check `tower spawn review --dry-run`. If a specific reviewer is required,
+use that model yourself when verified or delegate to `review-…` when allowed. If neither
+is possible, flag the constraint. Do not silently substitute a different reviewer.
+
+For a full feature review that needs a page, split when permitted. Skip the page for
+decisions, rechecks and small changes unless asked. Respect worker limits.
 
 For local committed changes, run from a lead workspace folder containing both the checkout
 and the task papers. Workers start in the lead’s project folder. Share a neutral case with
@@ -28,7 +32,9 @@ node ~/.agents/skills/tower/tower.mjs review main papers/review-7 \
 ```
 
 - `--dry-run` shows the pinned commits, briefs, requested page model and preview choice.
-  The command starts one artist. Only `--review-agent "<command>"` starts a reviewer too.
+  Check `reviewer` before launching. `pairedReviews` starts the configured reviewer
+  alongside the artist. Otherwise add `--with-reviewer` for a saved reviewer.
+  Use `--review-agent "<command>"` for a one-time choice.
   `--page-agent "<command>"` and `--browser <absolute-offline-wrapper>` override
   private [project defaults](#review-defaults). Use `--no-preview` to skip the browser.
   Without an approved wrapper, mark the preview unchecked.
@@ -51,20 +57,24 @@ Use a trusted executable name or absolute path. Only configure an approved offli
 {"garden":{"root":"/projects/garden","pageAgent":"artist --model ink","browser":"/tools/offline-browser"}}
 ```
 
-Only `review` reads this. Without a match or with `--no-defaults`, the ordinary worker
-and no browser apply unless overridden. The model in `review.json` records a request.
-Confirm the actual model separately when it matters.
+Only reviews use this artist and browser. A project [worker preference](workers.md)
+for `page` can replace the artist. `--no-defaults` skips both files. The model in
+`review.json` records a request. Check the first turn when the model matters.
 
 ## Delegation
 
-**Choose the worker.** By default omit `--agent` to use `$TOWER_WORKER`, falling back
-to `$TOWER_AGENT`. Picking a lead doesn't select its workers.
+**Choose by job.** Let `tower spawn` apply [saved choices](workers.md). Use `build-…`
+for implementation, `review-…` for review, `page-…` for visuals, `check-…` for independent
+checks and `advisor` for advice. Use a configured subrole for a specialized job.
+Check `tower workers` for custom names or `tower spawn <role> --dry-run` for one choice.
+Unmatched roles use `$TOWER_WORKER` or `$TOWER_AGENT`. Lead selection stays separate.
 
-For a specific choice, check the configured command (often a script)
-against the destination agent's current model list or settings and supported flags.
-Honor the person's current choice. Override the default if needed. If unavailable,
-ask before substituting (workers report). For distinct models compare resolved IDs,
-since aliases can coincide or go stale. Separate requested and confirmed models.
+Use `--against <source-profile>` on independent checks of another worker.
+Use `--use <profile>` or a verified `--agent` for a one-off instruction.
+For persistent changes, quota limits or recovery follow [Change and recover](workers.md#change-and-recover).
+Refresh a stale list with `tower workers --refresh`. Honor approved fallbacks, report
+the change once and stop if exhausted. Never retry an uncertain start.
+Check `tower tasks --task <id>` for first-turn evidence. Verify independence.
 
 - **Reuse** an idle or eligible `done` worker by [direct message](SKILL.md#direct-messages)
   only if context and agent fit and `tower report` routes to you. Never reuse
@@ -72,7 +82,7 @@ since aliases can coincide or go stale. Separate requested and confirmed models.
   parent in this task, then a single visible live task lead. An unreadable
   destination cannot receive a report through this command.
 - **Fresh view or uncertain fit.** Use
-  `tower spawn <role> [--on <machine> --cwd <dir>] [--agent "<command>"] "<brief>"`.
+  `tower spawn <role> [--on <machine> --cwd <dir>] "<brief>"`.
   Name roles by scope (`[a-z][a-z0-9-]*`, `<task-id>-<role>` ≤32 characters). Default
   to your folder or an absolute subfolder. With `--on`, supply an absolute `--cwd`
   there. No shared roots.

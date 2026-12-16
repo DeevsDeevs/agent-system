@@ -38,7 +38,7 @@ function world(terms, waits, state) {
   mkdirSync(fake);
   if (terms) writeFileSync(join(fake, "terms.json"), JSON.stringify(terms));
   for (const [a, w] of Object.entries(waits)) writeFileSync(join(fake, `wait-${a.replace("/", "_")}.json`), JSON.stringify(w));
-  return { fake, env: { FAKE: fake, XDG_STATE_HOME: state ?? fake, HC_TERMINAL_ID: "t9", TOWER_TASK: "", TOWER_WORKER: "", TOWER_AGENT: "", TOWER_CONFIG: "",
+  return { fake, env: { HOME: fake, FAKE: fake, XDG_STATE_HOME: state ?? fake, HC_TERMINAL_ID: "t9", TOWER_TASK: "", TOWER_WORKER: "", TOWER_AGENT: "", TOWER_CONFIG: "",
     CLAUDECODE: "", TOWER_LOOK_MS: "0", TOWER_RELOOK_MS: "0", PATH: `${bin}:${process.env.PATH}` } };
 }
 function run(args, { terms = [], waits = {}, env = {}, state, cwd } = {}) {

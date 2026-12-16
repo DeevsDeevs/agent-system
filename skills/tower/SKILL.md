@@ -50,7 +50,8 @@ Confirm clearance before resuming.
 
 Do only the brief. Use the [matching guide](#specialty-guides-for-leads-and-workers)
 and [check progress](#progress-for-leads-and-workers) against your assignment.
-[Delegate](lead.md#delegation) only with explicit permission. Wait only for your
+[Delegate](lead.md#delegation) only with explicit permission. Name children by job so
+[saved choices](workers.md) apply. Wait only for your
 children by exact address. Never run `tower wait`.
 
 Save results, evidence and uncertainties in the assigned file. If stalled, report
