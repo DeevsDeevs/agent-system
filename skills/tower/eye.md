@@ -37,6 +37,12 @@ agent ID. Ask before substituting. Otherwise omit the ID. A new task may use a
 remembered lead pick. This selects only the agent starting now. Leads apply their
 [saved worker choices](workers.md) and honor any overrides in the person's words.
 
+**Worker preferences.** Route one-off choices with the assignment. For a permanent
+change, a quota or a request to show the order, pass the exact scope to the lead
+on the launching machine. Use a matching new task if needed. Ask for the effective
+choice to be verified. Keep the lead recipe and running workers unchanged.
+Never treat a named worker preference as a request to replace the lead.
+
 Read the launch JSON. Give the reason for `ok:false`. Report `starting:true` as starting.
 Completion won't wake you. Point to the task row. On timeout or uncertain send,
 check what reached the task. Retry only on confirmed non-delivery.

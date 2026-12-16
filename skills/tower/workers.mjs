@@ -1,18 +1,9 @@
 // Private preferences are reread every launch. Cache only the small public model lists.
 // The catalog is evidence of an advertised choice, never of a successful generation.
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import {
-  accessSync,
-  constants,
-  lstatSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { capacity, readPrivate, savePrivate, setCap, updatePrivate } from "./capacity.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -22,42 +13,39 @@ const scope = /^[a-zA-Z0-9][\w.-]{0,39}$/;
 const host = /^[a-z0-9][a-z0-9_.-]{0,31}$/;
 const model = /^[a-zA-Z0-9][\w.-]{0,95}$/;
 const family = /^(gpt|gemini)-\*-([a-z][\w-]{0,48})$/;
-const privateDir = () => join(homedir(), ".config", "agent-system");
 const configName = "tower-workers.json";
 const probes = {
   codex: ["--no-daemon", "debug", "models"],
   claude: ["--help"],
   agy: ["models"],
 };
-const local = (st) => st.uid === process.getuid() && !(st.mode & 0o022);
 const only = (obj, keys) => record(obj) && Object.keys(obj).every((k) => keys.includes(k));
 function check(ok, where) {
   if (!ok) throw Error(`Check ${configName} (${where}). No worker started.`);
 }
 
-function readPrivate(name) {
-  const dir = privateDir();
-  const file = join(dir, name);
-  try {
-    const st = lstatSync(file, { throwIfNoEntry: false });
-    if (!st) return;
-    const d = lstatSync(dir);
-    if (!local(st) || !local(d) || !d.isDirectory() || !st.isFile() || st.size > 65536) throw Error();
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    throw Error(`Check the private ${name} file and its folder.`);
-  }
-}
-
 export function preferences() {
-  const cfg = readPrivate(configName);
+  return validate(readPrivate(configName));
+}
+function validate(cfg) {
   if (cfg === undefined) return null;
   check(
-    only(cfg, ["profiles", "roles", "areas", "projects", "remotes", "refreshHours", "verify"]) &&
-      record(cfg.profiles),
+    only(cfg, [
+      "profiles",
+      "roles",
+      "areas",
+      "projects",
+      "remotes",
+      "refreshHours",
+      "verify",
+      "leastUsedChecks",
+      "pairedReviews",
+    ]) && record(cfg.profiles),
     "keys"
   );
-  check(cfg.verify === undefined || typeof cfg.verify === "boolean", "verify");
+  for (const name of ["verify", "leastUsedChecks", "pairedReviews"])
+    check(cfg[name] === undefined || typeof cfg[name] === "boolean", name);
+  if (cfg.pairedReviews) check(cfg.roles?.review && cfg.roles.review !== "inherit", "review profile");
   const hours = cfg.refreshHours === undefined ? 24 : cfg.refreshHours;
   check(Number.isInteger(hours) && hours >= 1 && hours <= 168, "refreshHours");
   for (const [name, p] of Object.entries(cfg.profiles)) {
@@ -78,8 +66,13 @@ export function preferences() {
   function rules(map) {
     check(record(map), "roles");
     for (const [role, name] of Object.entries(map)) {
+      const names = [name].flat();
       check(
-        key.test(role) && typeof name === "string" && (name === "inherit" || Object.hasOwn(cfg.profiles, name)),
+        key.test(role) &&
+          names.length > 0 &&
+          names.length <= 12 &&
+          new Set(names).size === names.length &&
+          (name === "inherit" || names.every((n) => typeof n === "string" && Object.hasOwn(cfg.profiles, n))),
         "role or profile reference"
       );
     }
@@ -114,13 +107,25 @@ export function routes(cfg, { project, cwd, area, on }) {
     ["global", cfg.roles],
   ];
 }
+// Explicit role names always win. Match whole prefixes only, never words from a brief.
+export function jobFor(role) {
+  if (/^(?:review|code-review|pr-review|recheck|reviewer)(?:-|$)/.test(role)) return "review";
+  if (/^(?:dev|development|implement|implementation|build)(?:-|$)/.test(role)) return "build";
+  if (/^(?:visual|artifact|diagram|page)(?:-|$)/.test(role)) return "page";
+  if (/^(?:independent|check)(?:-|$)/.test(role)) return "check";
+  return role;
+}
 export function lookup(layers, role) {
   check(typeof role === "string" && key.test(role), "role");
   for (const [source, rules] of layers) {
     if (!rules) continue;
     let k = role;
     while (k && !Object.hasOwn(rules, k)) k = k.includes("-") ? k.slice(0, k.lastIndexOf("-")) : "";
-    if (!k && Object.hasOwn(rules, "default")) k = "default";
+    if (!k) {
+      const job = jobFor(role);
+      if (Object.hasOwn(rules, job)) k = job;
+      else if (Object.hasOwn(rules, "default")) k = "default";
+    }
     if (k) return { source, rule: k, profile: rules[k] };
   }
   return null;
@@ -201,28 +206,14 @@ function catalog(client, on, hours, force) {
     models = parseCatalog(client, r.stdout);
   } catch {
     // A failed manual refresh must also invalidate any previously fresh catalog.
-    if (force) saveCatalog(name, { client, checked: 0, models: [] });
+    if (force) savePrivate(name, { client, checked: 0, models: [] });
     throw Error(
       `Could not refresh ${client}${on ? " on the destination" : ""}. Check the client and run tower workers --refresh. No substitution.`
     );
   }
   const fresh = { client, checked: Date.now(), models };
-  saveCatalog(name, fresh);
+  savePrivate(name, fresh);
   return { ...fresh, cached: false };
-}
-
-function saveCatalog(name, fresh) {
-  const path = join(privateDir(), name);
-  const tmp = path + "." + randomBytes(8).toString("hex");
-  try {
-    writeFileSync(tmp, JSON.stringify(fresh) + "\n", { flag: "wx", mode: 0o600 });
-    renameSync(tmp, path);
-  } catch {
-    try {
-      unlinkSync(tmp);
-    } catch {}
-    throw Error("Cannot save the private worker catalog.");
-  }
 }
 
 function newest(pattern, ids) {
@@ -243,10 +234,66 @@ export function policy(cfg, context, force = false) {
   const layers = routes(cfg, context);
   const sources = new Map(),
     failures = new Map();
-  function choose(role, named) {
+  const state = capacity(context.on);
+  const profiles = Object.keys(cfg.profiles).sort();
+  const status = profiles.map((profile) => ({
+    profile,
+    client: cfg.profiles[profile].client,
+    starts: state.starts(profile),
+    blocked: state.blocked(cfg.profiles[profile]),
+  }));
+  function choose(role, named, against) {
     const match = named === undefined ? lookup(layers, role) : { source: "flag", rule: role, profile: named };
-    if (!match || (named === undefined && match.profile === "inherit")) return null;
-    check(typeof match.profile === "string" && Object.hasOwn(cfg.profiles, match.profile), "named profile");
+    if (!match || (named === undefined && match.profile === "inherit")) {
+      if (against !== undefined) throw Error("Set a check profile before requesting an independent worker.");
+      return null;
+    }
+    const names = [match.profile].flat();
+    const checkJob = jobFor(role) === "check";
+    if (against !== undefined && !checkJob) throw Error("--against is for independent checks.");
+    const rotate = cfg.leastUsedChecks && checkJob;
+    if (rotate || against !== undefined) {
+      // The order in the file breaks ties. Count accepted starts across all jobs.
+      if (rotate) names.sort((a, b) => state.starts(a) - state.starts(b));
+      const other = against ?? context.caller;
+      const exclude =
+        against !== undefined && Object.hasOwn(cfg.profiles, other) ? cfg.profiles[other].client : other;
+      if (exclude !== undefined && !Object.hasOwn(probes, exclude))
+        throw Error("Unknown comparison. Give --against a profile or client.");
+      if (exclude === undefined && !context.inspect)
+        throw Error("Give --against the profile or client being checked.");
+      against = exclude;
+    }
+    const skipped = [];
+    for (const profile of names) {
+      check(typeof profile === "string" && Object.hasOwn(cfg.profiles, profile), "named profile");
+      const p = cfg.profiles[profile];
+      if (p.client === against) {
+        skipped.push({ profile, reason: "same client" });
+        continue;
+      }
+      const cap = state.blocked(p);
+      if (cap) {
+        skipped.push({ profile, reason: "quota", ...cap });
+        continue;
+      }
+      // Only a known quota or exclusion permits skipping an approved choice.
+      // Missing clients, probes and unlisted models stay hard failures.
+      const pick = resolve({ ...match, profile });
+      if (names.length > 1) pick.info.order = names;
+      if (against) pick.info.against = against;
+      if (skipped.length) pick.info.skipped = skipped;
+      return pick;
+    }
+    const until = skipped
+      .map((s) => s.until)
+      .filter(Boolean)
+      .sort()[0];
+    throw Error(
+      `No eligible ${role} worker (${skipped.map((s) => s.profile + " " + s.reason).join(", ")}).${until ? " Earliest retry " + until + "." : ""} No worker started.`
+    );
+  }
+  function resolve(match) {
     const { client, model: requested, permissionMode } = cfg.profiles[match.profile];
     if (failures.has(client)) throw failures.get(client);
     const select = (models) =>
@@ -278,5 +325,66 @@ export function policy(cfg, context, force = false) {
     ].join(" ");
     return { command, info: { ...match, client, requestedModel: resolved, selector: requested, checked } };
   }
-  return { choose, layers, sources, profiles: Object.keys(cfg.profiles).sort() };
+  const probe = (profile) => resolve({ source: "probe", rule: "default", profile });
+  return { choose, layers, sources, profiles, probe, status, pairedReviews: cfg.pairedReviews === true };
+}
+
+// A permanent edit touches just one rule. One name promotes it, a list replaces the order.
+export function manage(action, args, opts) {
+  const { on, area, project, until, only } = opts;
+  const dry = opts["dry-run"],
+    modelOnly = opts["model-only"];
+  if (on !== undefined && !host.test(on)) throw Error("Invalid destination.");
+  const verifyProfile = (cfg, name) => {
+    if (!cfg || !Object.hasOwn(cfg.profiles, name)) throw Error("Unknown worker profile.");
+    return cfg.profiles[name];
+  };
+  if (action === "cap" || action === "clear") {
+    if (
+      args.length !== 1 ||
+      only ||
+      area !== undefined ||
+      project !== undefined ||
+      (action === "clear" && until !== undefined)
+    )
+      throw Error("Specify one profile and a quota scope.");
+    const profile = args[0];
+    const p = verifyProfile(preferences(), profile);
+    return { action, profile, on, dry, ...setCap(on, p, { until, modelOnly, clear: action === "clear", dry }) };
+  }
+  if (
+    action !== "prefer" ||
+    args.length < 2 ||
+    modelOnly ||
+    until !== undefined ||
+    [on, area, project].filter((v) => v !== undefined).length > 1
+  )
+    throw Error("Use prefer <role> <profile> ... in one scope.");
+  const [role, ...names] = args;
+  if (!key.test(role) || (only && names.length > 1) || new Set(names).size !== names.length)
+    throw Error("Give a role and distinct profiles.");
+  let result;
+  const edit = (data) => {
+    const cfg = validate(data);
+    for (const name of names) verifyProfile(cfg, name);
+    let rules = cfg.roles;
+    const scoped = (obj, id) => {
+      if (!obj || !Object.hasOwn(obj, id)) throw Error("Choose a configured scope.");
+      return obj[id];
+    };
+    if (on !== undefined) rules = scoped(cfg.remotes, on);
+    if (area !== undefined) rules = scoped(cfg.areas, area);
+    if (project !== undefined) rules = scoped(cfg.projects, project).roles;
+    const layers = [["scope", rules]];
+    if (rules !== cfg.roles && !on) layers.push(["global", cfg.roles]);
+    const old = lookup(layers, role)?.profile;
+    const order =
+      names.length === 1 && !only && old && old !== "inherit" ? [...new Set([...names, ...[old].flat()])] : names;
+    result = { action, role, area, project, on, previous: old, order, dry };
+    rules[role] = order.length === 1 ? order[0] : order;
+    return validate(cfg);
+  };
+  if (dry) edit(readPrivate(configName));
+  else updatePrivate(configName, edit);
+  return result;
 }

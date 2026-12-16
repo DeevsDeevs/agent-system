@@ -43,7 +43,9 @@ or the optional private, untracked `~/.config/agent-system/review-style.md`.
 
 **Workers.** [Private preferences](skills/tower/workers.md) let `tower spawn build-api`
 select a model by role. `tower workers` previews the choices. Each client’s list
-refreshes on use. `tower review --with-reviewer` uses the saved reviewer too.
+refreshes on use. Ordered choices skip known quota limits. Independent checks can
+rotate by recent starts. Opt into paired reviews to start the saved reviewer and
+artist together, or add `--with-reviewer` for one review.
 
 **Handoffs.** `tower tasks --area <id>` reads one current snapshot via `hc connect`.
 `tower tasks --task <id>` shows the members and recent receipts. `tower send`

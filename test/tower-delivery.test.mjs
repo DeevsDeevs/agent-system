@@ -310,3 +310,14 @@ test("a sender replaced during the receipt write cannot continue addressing a wo
   assert.match(result.err, /Sender changed/);
   assert.deepEqual(result.sends, []);
 });
+
+test("an older Eye sees the new guide on its normal area read, with no writes or extra calls", t => {
+  const { run, save } = world(t, [eye(), lead()]);
+  const view = run("t1", ["tasks", "--area", "home"]);
+  assert.equal(view.code, 0, view.err);
+  assert.match(view.err, /Eye guide updated/);
+  assert.deepEqual(view.calls, [["connect"]]);
+  save([{ ...eye(), created_ms: Date.now() + 1000 }, lead()]);
+  assert.doesNotMatch(run("t1", ["tasks"]).err, /Eye guide/);
+  assert.doesNotMatch(run("t2", ["tasks"]).err, /Eye guide/);
+});

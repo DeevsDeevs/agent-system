@@ -14,9 +14,13 @@ the assigned work to them.
 
 ## Feature reviews
 
-For a full feature review that needs a page and permits delegation, check the project plan
-for when to split. Review while a worker draws the walkthrough. Keep decisions, rechecks,
-small changes and usually fast reviews solo unless asked to split. Respect worker limits.
+Honor the [saved reviewer](workers.md) for all code reviews, rechecks, merge decisions
+and PR drafts. Check `tower spawn review --dry-run`. If a specific reviewer is required,
+use that model yourself when verified or delegate to `review-…` when allowed. If neither
+is possible, flag the constraint. Do not silently substitute a different reviewer.
+
+For a full feature review that needs a page, split when permitted. Skip the page for
+decisions, rechecks and small changes unless asked. Respect worker limits.
 
 For local committed changes, run from a lead workspace folder containing both the checkout
 and the task papers. Workers start in the lead’s project folder. Share a neutral case with
@@ -28,8 +32,9 @@ node ~/.agents/skills/tower/tower.mjs review main papers/review-7 \
 ```
 
 - `--dry-run` shows the pinned commits, briefs, requested page model and preview choice.
-  The command starts one artist. If a separate reviewer is wanted, use `--with-reviewer`
-  for the saved choice or `--review-agent "<command>"` for a one-time choice.
+  Check `reviewer` before launching. `pairedReviews` starts the configured reviewer
+  alongside the artist. Otherwise add `--with-reviewer` for a saved reviewer.
+  Use `--review-agent "<command>"` for a one-time choice.
   `--page-agent "<command>"` and `--browser <absolute-offline-wrapper>` override
   private [project defaults](#review-defaults). Use `--no-preview` to skip the browser.
   Without an approved wrapper, mark the preview unchecked.
@@ -64,10 +69,12 @@ checks and `advisor` for advice. Use a configured subrole for a specialized job.
 Check `tower workers` for custom names or `tower spawn <role> --dry-run` for one choice.
 Unmatched roles use `$TOWER_WORKER` or `$TOWER_AGENT`. Lead selection stays separate.
 
-Honor the person's current choice with `--use <profile>` or a verified `--agent`.
-Refresh a stale list with `tower workers --refresh`. If unavailable ask before
-substituting (workers report). Check `tower tasks --task <id>` for first-turn
-evidence. Compare resolved IDs for independence. State any uncertainty.
+Use `--against <source-profile>` on independent checks of another worker.
+Use `--use <profile>` or a verified `--agent` for a one-off instruction.
+For persistent changes, quota limits or recovery follow [Change and recover](workers.md#change-and-recover).
+Refresh a stale list with `tower workers --refresh`. Honor approved fallbacks, report
+the change once and stop if exhausted. Never retry an uncertain start.
+Check `tower tasks --task <id>` for first-turn evidence. Verify independence.
 
 - **Reuse** an idle or eligible `done` worker by [direct message](SKILL.md#direct-messages)
   only if context and agent fit and `tower report` routes to you. Never reuse

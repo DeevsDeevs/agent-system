@@ -7,7 +7,8 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
-import { preferences, policy, lookup } from "./workers.mjs";
+import { preferences, policy, lookup, manage } from "./workers.mjs";
+import { countStart, setCap } from "./capacity.mjs";
 import { observedModel, validModel } from "./observed.mjs";
 
 const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
@@ -15,13 +16,16 @@ const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
   title "<Name>"          name your task once (never over a name from the person or the Eye)
   workers [--on <machine>] [--refresh] [--json]
                           inspect effective worker preferences or refresh their model lists
+  workers prefer <role> <profile> ... [--only] [--area ID | --project ID | --on machine] [--dry-run]
+  workers cap <profile> [--model-only] [--until timestamp] [--on machine] [--dry-run]
+  workers clear <profile> [--model-only] [--on machine] [--dry-run]
   spawn <role> [--on <machine>] [--cwd <dir>] [--agent "<command>" | --use <profile>]
-         [--dry-run] "<brief>"
+         [--against <profile|client>] [--dry-run] "<brief>"
                           start one worker or preview the choice without a launch
   review <base> <new-folder> "<case and scope>" [--repo path] [--page-agent "<command>"]
          [--with-reviewer | --review-agent "<command>"] [--browser <offline-wrapper> | --no-preview]
          [--no-defaults] [--dry-run]
-                          local feature, base..HEAD. You review unless a reviewer is explicitly requested.
+                          local feature, base..HEAD. The lead reviews unless a reviewer is requested or configured.
   wait [--pending t2,box/t3] [--timeout <s>]   watch working workers and outstanding assignments
   finding "<short concrete evidence>"   optional provisional finding for the local lead, then continue review
   send <task-id> <address> "<words>"   route to a verified lead or worker
@@ -193,7 +197,7 @@ function cwdWhy(dir, remote) {
 }
 
 // Bind project settings to the original lead folder, never the shell's working directory.
-function workerPolicy(m, on, force = false, named = false) {
+function workerPolicy(m, on, force = false, named = false, inspect = false) {
   if (on !== undefined && !/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(on)) fail("invalid worker machine", 2);
   const cfg = preferences();
   if (!cfg) return null;
@@ -204,14 +208,17 @@ function workerPolicy(m, on, force = false, named = false) {
     if (!isCurrent(t, m.task, "lead")) fail("Cannot verify worker preferences for this lead.", 2);
   }
   const owner = { on, project: t?.labels?.["task.project"], area: t?.labels?.["task.area"], cwd: t?.cwd };
-  return { ...policy(cfg, owner, force), owner };
+  return { ...policy(cfg, { ...owner, inspect, caller: program(m?.t.status?.app) }, force), owner };
 }
 
+function useArtist(match, options) {
+  return match?.source !== "project" && !(options?.pairedReviews && match?.rule === "page" && match.profile !== "inherit");
+}
 function assignment(agent, role, options, fallback) {
   if (agent !== undefined) return { command: agent };
   const match = options && lookup(options.layers, role);
-  // A pre-existing project artist is more specific than an area or machine default.
-  if (fallback && match?.source !== "project") return { command: fallback, legacy: true };
+  // An opted-in pair uses its managed page path. Keep the project's browser.
+  if (fallback && useArtist(match, options)) return { command: fallback, legacy: true };
   return options?.choose(role) ?? {};
 }
 
@@ -228,10 +235,24 @@ function workerOptions(args, options) {
 
 function showWorkers(args) {
   const flag = { type: "boolean" };
-  const { values, positionals } = workerOptions(args, { on: { type: "string" }, refresh: flag, json: flag });
+  const str = { type: "string" };
+  if (["prefer", "cap", "clear"].includes(args[0])) {
+    const { values, positionals } = workerOptions(args.slice(1), {
+      on: str, area: str, project: str, until: str, only: flag, "model-only": flag, "dry-run": flag,
+    });
+    if (process.env.HC_TERMINAL_ID && !values["dry-run"]) {
+      const m = me();
+      const standalone = !m.task && !m.labels["task.role"] && !m.labels["tower.eye"] && m.t.status == null;
+      if (!standalone && (!m.task || !isCurrent(m.t, m.task, "lead") || m.t.address !== m.address || m.labels["task.ask"]))
+        fail("Only the current lead can change worker settings in a Tower task.", 2);
+    }
+    const result = manage(args[0], positionals, values);
+    return console.log(JSON.stringify(result, null, 2));
+  }
+  const { values, positionals } = workerOptions(args, { on: str, refresh: flag, json: flag });
   if (positionals.length) fail("workers [--on machine] [--refresh] [--json]", 2);
   const m = process.env.HC_TERMINAL_ID ? me() : null;
-  const options = workerPolicy(m, values.on, values.refresh);
+  const options = workerPolicy(m, values.on, values.refresh, false, true);
   const keys = new Set(options?.layers.flatMap(([, rules]) => Object.keys(rules ?? {})));
   if (options) keys.add("default");
   const rows = [],
@@ -248,21 +269,22 @@ function showWorkers(args) {
   // Old review-only choices can differ from a standalone page worker.
   const owner = options?.owner ?? { project: m?.labels["task.project"], cwd: m?.t.cwd };
   const artist = !values.on && reviewDefaults(owner.project, owner.cwd).pageAgent;
-  if (artist && (!options || lookup(options.layers, "page")?.source !== "project"))
+  if (artist && useArtist(options && lookup(options.layers, "page"), options))
     rows.push({ role: "review page", source: "review project", requestedModel: requestedModel(artist) });
   const profiles = options?.profiles ?? [];
   if (values.refresh && !values.on) {
     for (const name of profiles) {
       try {
-        options.choose("default", name);
+        options.probe(name);
       } catch (e) {
         errors.add(e.message);
       }
     }
   }
   const catalogs = [...(options?.sources.values() ?? [])];
+  const usage = options?.status ?? [];
   if (values.json) {
-    console.log(JSON.stringify({ roles: rows, profiles, catalogs, errors: [...errors] }, null, 2));
+    console.log(JSON.stringify({ roles: rows, profiles, usage, pairedReviews: !!options?.pairedReviews, catalogs, errors: [...errors] }, null, 2));
   } else {
     if (!rows.length) console.log("No matching preferences. Inherit the ordinary worker.");
     for (const r of rows) {
@@ -272,7 +294,9 @@ function showWorkers(args) {
           `${r.role} · ${r.profile ? r.profile + " → " : ""}${r.requestedModel ?? "ordinary worker"} · ${r.source}`
         );
     }
-    if (profiles.length) console.log("Profiles · " + profiles.join(", "));
+    if (usage.length) console.log("Starts · 14 UTC days · " + usage.map(s => s.profile + " " + s.starts).join(", "));
+    for (const s of usage) if (s.blocked) console.log(`${s.profile} · ${s.blocked.scope} capped until ${s.blocked.until}`);
+    if (options?.pairedReviews) console.log("Paired reviews · saved reviewer and page worker");
     if (values.refresh || errors.size) {
       for (const c of catalogs)
         console.log(
@@ -324,20 +348,22 @@ async function spawnWorker(args) {
     cwd: str,
     agent: str,
     use: str,
+    against: str,
     "dry-run": { type: "boolean" },
   });
   const [role, brief] = rest;
   if (
     !(rest.length === 2 || (rest.length === 1 && opts["dry-run"])) ||
     (brief !== undefined && !brief.trim()) ||
-    (opts.agent !== undefined && opts.use !== undefined)
+    (opts.agent !== undefined && (opts.use !== undefined || opts.against !== undefined))
   )
     fail('spawn <role> [--on machine] [--cwd dir] [--agent command | --use profile] [--dry-run] "<brief>"', 2);
   const m = me();
   const target = workerTarget(m, role, opts);
   const options = opts.agent === undefined ? workerPolicy(m, opts.on, false, opts.use !== undefined) : null;
   if (opts.use !== undefined && !options) fail("No worker profiles configured.", 2);
-  const picked = opts.use !== undefined ? options.choose(role, opts.use) : assignment(opts.agent, role, options);
+  if (opts.against !== undefined && !options) fail("No independent profiles configured.", 2);
+  const picked = options ? (options.choose(role, opts.use, opts.against) ?? {}) : assignment(opts.agent, role, options);
   const spec = workerSpec(target, brief ?? "", picked);
   const { name, cwd } = spec;
   if (opts["dry-run"]) {
@@ -346,18 +372,30 @@ async function spawnWorker(args) {
     return console.log(JSON.stringify({ name, ...selection }, null, 2));
   }
   const r = hc(spec.argv);
-  if (r.code !== 0) fail(`not started: ${r.err || r.out}`);
+  if (r.code !== 0) fail("Worker start unconfirmed. Inspect hc ls and the task before retrying.");
   let address;
   try {
     address = JSON.parse(r.out).address;
   } catch {
-    fail(`started, but hc said: ${r.out}`);
+    fail("Worker address unknown. Check hc ls before retrying.");
   }
-  if (opts.on && !address.includes("/")) address = `${opts.on}/${address}`;
+  if (opts.on && typeof address === "string" && !address.includes("/")) address = `${opts.on}/${address}`;
+  if (!isAddress(address) || machineOf(address) !== (opts.on ?? null)) fail("Worker address unconfirmed. Check hc ls before retrying.");
+  startedChoice(role, picked.info, opts.on);
   if (picked.info)
     console.log(`${address} requested ${picked.info.requestedModel} (${picked.info.source} · ${picked.info.rule})`);
-  const seen = await look(address);
+  const seen = await look(address, { task: picked.info && m.task });
   console.log(`started ${address} (${name}) in ${cwd}${opts.on ? ` on ${opts.on}` : ""}: ${seen}`);
+  if (seen.startsWith("error.")) process.exitCode = 1;
+}
+
+function startedChoice(role, info, on) {
+  if (!info) return;
+  const skipped = info.skipped?.filter(s => s.reason === "quota");
+  if (skipped?.length)
+    console.log(`${role} · ${skipped.map(s => s.profile + " capped until " + s.until).join(", ")} · using ${info.profile}`);
+  try { countStart(on, info.profile); }
+  catch { console.error("Worker already started. Usage count unavailable. Check private capacity state."); }
 }
 
 function workerSpec({ task, name, cwd, remote, on }, brief, { command, info }, extra = {}) {
@@ -480,7 +518,7 @@ function reviewPlan(args) {
   const head = revision(repo, "HEAD");
   if (base === head) fail("base and HEAD are identical", 2);
   const profile = values["no-defaults"] ? {} : reviewDefaults(m.labels["task.project"], cwd);
-  const options = values["no-defaults"] || (values["page-agent"] && !values["with-reviewer"]) ? null : workerPolicy(m);
+  const options = values["no-defaults"] || (values["page-agent"] && values["review-agent"]) ? null : workerPolicy(m);
   const pageChoice = assignment(values["page-agent"], "page", options, profile.pageAgent);
   const pageAgent = pageChoice.command;
   const browser = values["no-preview"] ? null : values.browser ?? profile.browser;
@@ -504,15 +542,19 @@ function reviewPlan(args) {
     "Only the visual walkthrough. Use explain. Draw the shared example through state and owners. Save walkthrough.html in your folder with source citations. No verdict. " +
       (browser ? "Use only the supplied offline CHROME_BIN for this page and inspect the final captures." : "Skip browser execution and mark the page unpreviewed.") +
       " Hand back just its path, checks and material gaps.", browser ? { CHROME_BIN: browser } : {})];
-  if (values["review-agent"] || values["with-reviewer"]) jobs.push(job("review", assignment(values["review-agent"], "review", options),
+  if (values["review-agent"] || values["with-reviewer"] || options?.pairedReviews) {
+    const reviewer = assignment(values["review-agent"], "review", options);
+    if (options?.pairedReviews && !reviewer.command) fail("Paired reviews need an explicit reviewer in this scope.", 2);
+    jobs.push(job("review", reviewer,
     "Own the written review only. Use validation-review. A parallel worker draws the walkthrough. Send one verified blocker early if found, then finish the review. Explain the intended change, then check design risks and give evidence, verdict, gaps and private drafts. Respect requests for one final reply. Leave the timeline on the page."));
+  }
   // Show intent without recording the command, credentials or other arguments.
   const page = {
     agent: pageChoice.info?.source ?? (values["page-agent"] ? "flag" : pageChoice.legacy ? "project" : "worker"),
     requestedModel: requestedModel(pageAgent),
     preview: !browser ? "off" : values.browser ? "flag" : "project",
   };
-  return { jobs, out, cwd, repo, base, head, scenario, page, dry: values["dry-run"] };
+  return { jobs, out, cwd, repo, base, head, scenario, page, task: id, dry: values["dry-run"] };
 }
 
 async function review(args) {
@@ -532,7 +574,7 @@ async function review(args) {
   writeFileSync(join(out, "review.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   const started = [];
   // Issue both hc runs before waiting for either agent to report readiness.
-  for (const { role, spec } of jobs) {
+  for (const { role, spec, info } of jobs) {
     const r = hc(spec.argv);
     let addr;
     try { addr = JSON.parse(r.out).address; } catch {}
@@ -542,10 +584,11 @@ async function review(args) {
       continue;
     }
     started.push(addr);
+    startedChoice(role, info);
     console.log(`${role} ${addr} (${spec.name})`);
     writeFileSync(join(out, role + ".address"), addr + "\n", { flag: "wx", mode: 0o600 });
   }
-  const statuses = await Promise.all(started.map(addr => look(addr, { quiet: true })));
+  const statuses = await Promise.all(started.map(addr => look(addr, { quiet: true, task: plan.task })));
   const ready = started.filter((addr, i) => {
     const status = statuses[i];
     console.log(`${addr} ${status}`);
@@ -557,8 +600,31 @@ async function review(args) {
   if (ready.length) console.log(`${SELF} wait --pending ${ready.join(",")}`);
 }
 
+// Error records can arrive after a worker started. Never replay a brief, send keys,
+// trust terminal text or change the address being watched. Remember only an explicit
+// account limit on a matching managed worker, for the next eligible assignment.
+function noteLimit(t, task, address) {
+  if (t?.status?.state !== "error" || !task || t.address !== address || !isAddress(address) ||
+      !isCurrent(t, task, "worker") || !ID.test(t.labels["tower.brief"] ?? "") ||
+      !Number.isSafeInteger(t.status_ms) || !(t.created_ms > 0 && t.status_ms >= t.created_ms) ||
+      t.status_ms > Date.now() || t.status_ms <= Date.now() - 1800000 ||
+      !/^(?:usage_limit_reached|insufficient_quota|quota_exhausted|quota_exceeded|you['’]ve hit your usage limit[.!]?)$/i.test(t.status.msg ?? "")) return;
+  let c;
+  try { c = JSON.parse(t.labels["tower.choice"]); } catch { return; }
+  if (!["claude","codex","agy"].includes(c?.client) || program(t.status.app) !== c.client) return;
+  const on = machineOf(address) ?? undefined;
+  try {
+    if (!preferences()) return;
+    const until = new Date(t.status_ms + 1800000).toISOString();
+    const result = setCap(on, c, { until, automatic: true });
+    console.error(`${address} · ${c.client} quota until ${result.until}. Verify work and reset before any handoff. No replay.`);
+  } catch {
+    console.error(`${address} · check the quota and private worker state before another launch.`);
+  }
+}
+
 // Blocked only when a second look says so too: a starting agy says "sign in required" for a moment.
-async function look(address, { quiet = false } = {}) {
+async function look(address, { quiet = false, task } = {}) {
   const ms = Number(process.env.TOWER_LOOK_MS ?? 30000);
   const again = Number(process.env.TOWER_RELOOK_MS ?? 4000);
   const until = Date.now() + ms;
@@ -567,6 +633,10 @@ async function look(address, { quiet = false } = {}) {
     const t = get(address);
     const s = stateOf(t);
     if (!t || t.state !== "live") return `it has ended${t?.exit_code != null ? ` (exit ${t.exit_code})` : ""}; hc read ${address} shows why`;
+    if (s === "error") {
+      noteLimit(t, task, address);
+      return quiet ? "error" : "error. Check the worker and any partial result before retrying.";
+    }
     if (s === "blocked" && blockedOnce) return quiet ? "blocked" : `blocked: ${t.status?.msg || "on a prompt"}. Routine (trusting the folder you chose): answer it with hc keys; anything else: ask the person.\n${screen(address)}`;
     if (s === "blocked") {
       blockedOnce = true;
@@ -727,6 +797,8 @@ async function wait(args) {
       prior.delete(a);
       const word = wordOf(t);
       const observed = event?.address === a ? event.word : null;
+      if (fresh && word === "error" && requested.has(a) && !machineOf(a))
+        noteLimit(get(a), task, a);
       if (fresh && observed !== word) console.log(word === "ended"
         ? `${labelOf(t)} has ended since your last wait; hc read ${a} shows why` : stuckLine(t, word));
       entries[a] ??= { state: t.state, turn: t.turn, created_ms: t.created_ms, told: stuck(word) ? word : stuck(observed) ? observed : false };
@@ -1240,6 +1312,13 @@ function tasks(args) {
   const self = terminals.find(t => t.address === process.env.HC_TERMINAL_ID);
   if (self?.labels["tower.eye"] === "1" && (!eye || self.labels["tower.area"] !== eye))
     fail("Cannot verify this Eye's area. Check TOWER_AREA.");
+  // Give an already-running Eye its updated routing instruction on its usual
+  // read. No input to a kept terminal, restart, label writes or extra hc calls.
+  if (eye && self?.labels["tower.eye"] === "1" && self.created_ms > 0) {
+    const guide = statSync(new URL("./eye.md", import.meta.url), { throwIfNoEntry: false });
+    if (guide?.ctimeMs > self.created_ms)
+      console.error("Eye guide updated since launch. Read eye.md if stale. Route worker preferences to the launching lead.");
+  }
   if (opts.peer) {
     if (!isCurrent(self, opts.task, "lead") || terminals.some(t => t !== self && isCurrent(t, opts.task, "lead")))
       fail("Only the current lead can include an incoming peer.");

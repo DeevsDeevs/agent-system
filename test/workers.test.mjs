@@ -583,3 +583,261 @@ test("inherited previews describe the mod's simple script without executing othe
   assert.equal(existsSync(join(w.home, "ran")), false);
   w.run("spawn", "misc", "--agent", "", "test").refused();
 });
+
+function managed(t) {
+  const w = world(t);
+  Object.assign(w.cfg, { pairedReviews: true, leastUsedChecks: true });
+  w.cfg.profiles.other = { client: "claude", model: "opus", permissionMode: "auto" };
+  w.cfg.roles = {
+    build: ["independent", "pen", "engine"],
+    review: "engine",
+    page: ["pen", "engine"],
+    check: ["engine", "independent", "pen", "other"],
+    default: ["other", "independent", "engine"],
+  };
+  w.save();
+  w.path = join(w.dir, "tower-capacity.json");
+  w.pick = (job, ...extra) => w.run("spawn", job, ...extra, "--dry-run").ok();
+  w.op = (...args) => w.run("workers", ...args).ok();
+  return w;
+}
+
+test("role prefixes, review pins and approved fallbacks work in ordinary and paired launches", (t) => {
+  const w = managed(t);
+  for (const [role, p] of Object.entries({
+    "development-api": "independent",
+    "dev-ui": "independent",
+    "code-review-ui": "engine",
+    "pr-review": "engine",
+    "recheck-db": "engine",
+    "diagram-flow": "pen",
+    visual: "pen",
+    "page-join": "pen",
+    research: "other",
+  }))
+    assert.equal(w.pick(role).profile, p);
+  const review = w.history();
+  writeFileSync(
+    join(w.dir, "tower-review.json"),
+    JSON.stringify({
+      garden: { root: w.home, pageAgent: "claude --model fable --permission-mode auto", browser: process.execPath },
+    })
+  );
+  const pair = () => w.run(...review, "--dry-run").ok();
+  assert.equal(pair().reviewer, "worker");
+  assert.equal(pair().page.preview, "project");
+  assert.equal(w.op("cap", "independent").scope, "account");
+  w.op("cap", "pen");
+  const x = w.pick("build");
+  assert.deepEqual(
+    x.skipped.map((s) => s.profile),
+    ["independent", "pen"]
+  );
+  assert.equal(x.profile, "engine");
+  assert.equal(w.pick("misc").profile, "engine");
+  assert.equal(pair().page.requestedModel, "gpt-3.10-series");
+  assert.equal(pair().choices.review.profile, "engine");
+  assert.match(w.run("spawn", "build", "--use", "pen", "work").refused(), /quota/);
+  w.op("cap", "engine");
+  assert.match(w.run(...review).refused(), /Earliest retry/);
+  assert.equal(existsSync(join(w.home, "output")), false);
+  assert.match(w.run("spawn", "review", "work").refused(), /No eligible review/);
+  w.op("clear", "independent");
+  assert.equal(w.pick("build").profile, "independent");
+  w.run("spawn", "review", "work").refused();
+});
+
+test("model caps, automatic expiry, manual clear and independent host scopes", (t) => {
+  const w = managed(t);
+  const until = new Date(Date.now() + 3600000).toISOString();
+  assert.equal(w.op("cap", "pen", "--until", until, "--model-only").until, until);
+  assert.equal(w.pick("page").profile, "engine");
+  assert.equal(w.pick("misc").profile, "other");
+  const c = JSON.parse(readFileSync(w.path));
+  assert.equal(statSync(w.path).mode & 0o777, 0o600);
+  c.caps[Object.keys(c.caps)[0]] = Date.now() - 1;
+  writeFileSync(w.path, JSON.stringify(c));
+  assert.equal(w.pick("page").profile, "pen");
+  w.op("cap", "engine", "--on", "orchard");
+  assert.equal(w.pick("review").profile, "engine");
+  w.cfg.remotes = { orchard: { review: "engine" } };
+  w.save();
+  w.run("spawn", "review", "--on", "orchard", "--cwd", "/app", "go").refused();
+  w.op("clear", "engine", "--on", "orchard");
+  assert.equal(w.pick("review", "--on", "orchard", "--cwd", "/app").requestedModel, "gpt-4-series");
+  w.op("cap", "engine", "--dry-run");
+  assert.equal(w.pick("review").profile, "engine");
+  for (const invalid of ["123", "2020-05-01T11:00:00Z", "2099-01-01", "2099-01-01T00:00", "x"])
+    w.run("workers", "cap", "pen", "--until", invalid).refused();
+});
+
+test("checks exclude the source client, prefer the least used eligible profile and ignore previews and failed launches", (t) => {
+  const w = managed(t);
+  assert.equal(w.pick("check-ui").profile, "independent");
+  assert.equal(w.pick("independent-ui", "--against", "pen").profile, "engine");
+  w.run("spawn", "check", "--against", "pen", "--use", "other", "work").refused();
+  w.run("spawn", "check", "--against", "missing", "work").refused();
+  w.run("spawn", "build", "--against", "pen", "work").refused();
+  assert.equal(existsSync(w.path), false);
+  const launches = w.run("spawn", "build", "private input");
+  assert.equal(launches.code, 0, launches.err);
+  assert.doesNotMatch(readFileSync(w.path, "utf8"), /private input|w9|t50/);
+  assert.equal(w.pick("check-ui").profile, "pen");
+  assert.equal(w.pick("check-ui", "--against", "pen").profile, "engine");
+  w.env.FAKE_RUN_RESULTS = "[null]";
+  const failed = w.run("spawn", "page", "unused");
+  assert.notEqual(failed.code, 0);
+  assert.equal(failed.launches.length, 1);
+  assert.equal(w.pick("check").profile, "pen");
+  assert.deepEqual(
+    w.op("--json").usage.map((r) => [r.profile, r.starts]),
+    [
+      ["engine", 0],
+      ["exact", 0],
+      ["independent", 1],
+      ["other", 0],
+      ["pen", 0],
+    ]
+  );
+  const day = Math.floor(Date.now() / 86400000);
+  writeFileSync(
+    w.path,
+    JSON.stringify({ days: { [day - 14]: { independent: 10 }, [day - 13]: { other: 1 } }, caps: {} })
+  );
+  assert.equal(w.pick("check").profile, "independent");
+  w.op("cap", "independent");
+  w.op("cap", "pen");
+  w.run("spawn", "check", "go").refused();
+});
+
+test("preference promotions preserve alternatives, isolate scopes and require a lead", (t) => {
+  const w = managed(t);
+  w.cfg.areas = { indoor: { page: "pen" } };
+  w.cfg.projects = { garden: { root: w.home, roles: { review: "engine" } } };
+  w.save();
+  const before = readFileSync(w.config);
+  assert.deepEqual(w.op("prefer", "build", "pen", "--dry-run").order, ["pen", "independent", "engine"]);
+  assert.deepEqual(readFileSync(w.config), before);
+  w.op("prefer", "build", "pen");
+  assert.equal(w.pick("build").profile, "pen");
+  w.op("prefer", "build", "engine", "--area", "indoor");
+  assert.equal(w.pick("build").source, "area");
+  w.op("prefer", "build", "other", "--only", "--project", "garden");
+  assert.equal(w.pick("build-api").profile, "other");
+  w.op("cap", "other");
+  w.run("spawn", "build", "go").refused();
+  assert.equal(statSync(w.config).mode & 0o777, 0o600);
+  const changed = readFileSync(w.config);
+  for (const x of [
+    ["build", "unknown"],
+    ["build", "pen", "pen"],
+    ["build", "pen", "--on", "none"],
+    ["build", "pen", "--area", "bad"],
+    ["build", "pen", "--area", "indoor", "--project", "garden"],
+  ])
+    w.run("workers", "prefer", ...x).refused();
+  w.env.HC_TERMINAL_ID = "t50";
+  w.run("workers", "prefer", "page", "engine").refused();
+  w.run("workers", "clear", "other").refused();
+  assert.deepEqual(readFileSync(w.config), changed);
+});
+
+function refusal(w, msg) {
+  Object.assign(w.worker, {
+    created_ms: Date.now() - 4000,
+    status_ms: Date.now() - 2000,
+    status: { app: "antigravity", state: "error", msg },
+  });
+  w.worker.labels["tower.choice"] = JSON.stringify({
+    client: "agy",
+    source: "global",
+    rule: "build",
+    model: "gemini-5-example-high",
+  });
+  w.worker.labels["tower.brief"] = "abcde12345abcde12345";
+  w.terms(w.lead, w.worker);
+}
+test("a confirmed client quota applies to future assignments without replaying an accepted launch", (t) => {
+  const w = managed(t);
+  refusal(w, "usage_limit_reached");
+  const x = w.run("spawn", "build", "go");
+  assert.notEqual(x.code, 0);
+  assert.equal(x.launches.length, 1);
+  assert.match(x.err, /quota until/);
+  const choice = w.pick("build");
+  assert.equal(choice.profile, "pen");
+  assert.equal(choice.skipped[0].until, new Date(w.worker.status_ms + 1800000).toISOString());
+  const r = w.run("spawn", "build", "verified new work");
+  assert.equal(r.launches.length, 1);
+  assert.match(r.out, /capped until .*using pen/);
+  assert.equal(w.pick("build").profile, "pen");
+});
+test("wait observes a managed error once. It preserves an explicit reset", (t) => {
+  const w = managed(t);
+  refusal(w, "insufficient_quota");
+  const until = new Date(Date.now() + 7200000).toISOString();
+  w.op("cap", "independent", "--until", until);
+  const r = w.run("wait", "--pending", "t50", "--timeout", "2");
+  assert.match(r.err, /quota until/);
+  assert.equal(w.pick("build").skipped[0].until, until);
+  assert.equal(r.launches.length, 0);
+});
+test("a generic error, a stale error or an unrelated agent cannot move the preference", (t) => {
+  const w = managed(t);
+  for (const msg of [
+    "429",
+    "rate limited",
+    "authentication required",
+    "quota_exceeded from a prompt",
+    "permission denied",
+  ]) {
+    refusal(w, msg);
+    assert.equal(w.run("spawn", "build", "go").launches.length, 1);
+    assert.equal(w.pick("build").profile, "independent");
+  }
+  for (const patch of [
+    { status_ms: 1 },
+    { labels: {} },
+    { status: { app: "codex", state: "error", msg: "quota_exceeded" } },
+  ]) {
+    refusal(w, "quota_exceeded");
+    w.terms(w.lead, { ...w.worker, ...patch });
+    assert.equal(w.run("spawn", "build", "go").launches.length, 1);
+    assert.equal(w.pick("build").profile, "independent");
+  }
+});
+test("invalid orders, stale private files and missing catalogs stop before any substitutions", (t) => {
+  const w = managed(t);
+  for (const bad of [[], [[]], ["other", "other"], ["other", "inherit"], ["other", null], 1, false, "none", {}]) {
+    w.cfg.roles.build = bad;
+    w.save();
+    w.run("spawn", "build", "request").refused();
+  }
+  w.cfg.roles.build = ["engine", "pen"];
+  w.save();
+  w.catalog("gpt-4-other");
+  assert.match(w.run("spawn", "build", "go").refused(), /does not list/);
+  assert.equal(w.probes().length, 1);
+  writeFileSync(w.path, "{}");
+  w.run("spawn", "page", "go").refused();
+  rmSync(w.path);
+  symlinkSync(w.config, w.path);
+  w.run("workers", "clear", "engine").refused();
+  w.run("spawn", "page", "go").refused();
+});
+
+test("paired review sends both roles once. A failed second submit never retries or switches", (t) => {
+  const w = managed(t);
+  const review = w.history();
+  w.op("cap", "pen");
+  w.env.FAKE_RUN_RESULTS = '["t50",null]';
+  const launch = w.run(...review);
+  assert.equal(launch.launches.length, 2);
+  assert.equal(launch.code, 1);
+  assert.match(launch.err, /review start unconfirmed/);
+  const roles = JSON.parse(readFileSync(join(w.home, "output/review.json"))).choices;
+  assert.equal(roles.page.profile, "engine");
+  assert.equal(roles.review.profile, "engine");
+  assert.equal(w.op("--json").usage.find((s) => s.profile === "engine").starts, 1);
+  w.run(...review).refused();
+});
