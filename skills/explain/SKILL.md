@@ -1,13 +1,22 @@
 ---
 name: explain
-description: "Help someone understand code, a change, a design or an idea: 'help me understand', 'explain this', 'how does this work', 'what does this do', 'walk me through', 'what changed in this PR', 'orient me', 'where does this fit', 'show me the architecture', 'draw, diagram or visualize this'. Gives a short answer, a map of the code, a diagram, or a compact offline visual page of one case through its owners and state. Also the walkthrough page a review links to. Not for finding a bug (diagnose) or judging a change (validation-review)."
+description: "Explain code, architecture or a change, brief a PR, design an API or materially change a caller contract, draw a diagram, or revise a visual from feedback. Use for 'how does this work?', 'walk me through it' and feature review pages. Ordinary API usage needs no design pass. Use diagnose for a bug and validation-review for judging a change."
 ---
 
 # Explain
 
 The answer first, then how it works, shown on one real case with its real values. Figure before text. Show what you read and mark the rest as a guess.
 
-Explaining is reading: no tests, edits, posts or agents without their own request. It is not a review either. Say what you did not read or could not tell, and leave judging the design to a review.
+**Designing or changing a contract?** Start with [a caller and a competing
+option](contract.md) before choosing an interface or write policy. A design
+question stops at the proposal. When implementing, use that check privately
+and continue the requested work. No extra report or page.
+
+Explanation alone permits reading and delivering the requested answer. Tests,
+edits to the project, posts and delegation need their own authority.
+For a marked figure, revised page or choice between visual options use
+[private feedback](feedback.md). Report only what changed and the remaining
+checks that matter to the decision. Skip file inventories and style nits.
 
 For a merge, ship or hold decision alone, even with reasons, skip the walkthrough and page.
 
@@ -24,16 +33,16 @@ For a merge, ship or hold decision alone, even with reasons, skip the walkthroug
 
 1. Name the one question the reader should be able to answer. One per figure.
 2. Trace only the path that answers it: the request or event, each owner, the data handed on, the result. Source beats docs.
-3. Carry one actual case through every figure. The numbers must agree, and the title states the result.
+3. Carry one actual case through every figure. For a change compare old and new on that input. Show why the author chose it and what it costs, if known.
 4. Tie each claim to a file and line.
 
 ## Review walkthrough
 
 Match the revision, starting values, event order and timing. For a quantity that
 changes, lead with [bars on one scale](visual.md#for-a-review). Trace the case
-through owners and state. Show only choices that affect the outcome. Avoid
-repeating the chart in prose. Keep the title neutral and leave critique to
-the reviewer. Hand back the link, case, checks and material gaps. Verify claims
+through owners and state. Show only choices that affect the outcome.
+Keep the title neutral and leave critique to the reviewer. Hand back the
+link, case, final preview folder, checks and material gaps. Verify claims
 about local files against the actual directory.
 
 Start with [the example](example-review.json) and [field limits](visual.md). Inspect the
@@ -52,7 +61,11 @@ node "$SKILL/visual.mjs" "/private/dir/new.html" < "/private/dir/spec.json"
 
 The spec is a few lines of JSON; start from [example.json](example.json). Write the page where the user said, otherwise outside the repository's tracked files. Hand over a path or private link the reader can open; never publish it. The reply then stays short: the answer, the path and whether the page was checked. Do not retell the page.
 
-**Check the final page.** When the host sets `$CHROME_BIN` and denies network access, add a [new preview folder](visual.md#look-at-it). Open `390.png` and `1280.png` (fixed-height crops) and inspect every page of `print.pdf`. Fix only concrete issues such as clipped text, overlaps or wrong numbers. After edits, render into a fresh folder and reopen all three. Report only what you inspected on the final version, or say it was unchecked.
+**Check the delivered copy.** With approved offline `$CHROME_BIN`, add a
+[new preview folder](visual.md#look-at-it). Inspect both PNG crops and every PDF
+page. Run `node "$SKILL/preview.mjs" --verify delivered.html shots` on the
+actual handoff. After edits render afresh and reopen all three. Report only
+what you inspected on the final version, or say it was unchecked.
 
 For a material feature use `"mode": "review"`. If inline was requested or no page is possible,
 draw the flow in the reply. Keep safe local changes short.
@@ -73,4 +86,10 @@ git log --oneline "$BASE"..HEAD
 git diff --stat "$BASE"...HEAD
 ```
 
-"My local changes" means the first two lines; an empty range does not mean nothing changed. Given a diff or a range, explain exactly that. Commits from other work: set them aside if they separate cleanly and say so; if not, say that first. A brief gives what changes for people, how much is app code, what to decide and what you did not verify, with the full link.
+Respect the supplied range. Separate unrelated commits or flag uncertain scope
+first. A **PR brief** fits on one screen. Open with the user-visible change,
+link the real PR or name the local range and show the choice at stake. Trace
+the decisive path through the owners. For a large diff use `git diff --numstat`
+on the same revisions to distinguish product code from tests, docs and generated
+files. Treat binary sizes as unknown. Finish with what supports the claim,
+what could go wrong and what remains unchecked.

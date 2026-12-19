@@ -28,6 +28,10 @@ npx skills add DeevsDeevs/agent-system -g \
   --skill chains hc hc-flow tower diagnose explain validation-review
 ```
 
+**Design.** For a contract change, [try the call](skills/explain/contract.md)
+on one real input. Compare a working alternative with the new behavior,
+then challenge the choice with a failure case. Using a stable API stays simple.
+
 **Reviews.** Use `--skill validation-review explain`. Focused answers stay inline.
 When a substantial feature needs a diagram and delegation is authorized, review
 the change while a worker builds one private walkthrough. Share the revision,
@@ -40,6 +44,11 @@ with one link to the checked page.
 Without delegation, one reviewer handles both. If files are off limits or a page
 is unavailable, draw a labelled inline flow. Comment style follows project guidance
 or the optional private, untracked `~/.config/agent-system/review-style.md`.
+
+**Second looks.** [Revisit a review](skills/validation-review/revisit.md)
+by item and exact revision. With permission, use the existing private
+[chain](skills/validation-review/revisit.md#handoff) for decisions and open
+checks. Compare new evidence before carrying anything forward.
 
 **Workers.** [Private preferences](skills/tower/workers.md) let `tower spawn build-api`
 select a model by role. `tower workers` previews the choices. Each client’s list
@@ -70,12 +79,20 @@ with state changes and sources. Choose a new output path.
 node skills/explain/visual.mjs ../review.html < skills/explain/example-review.json
 ```
 
+In the example, open **Leave feedback** to attach a note to a figure at the
+current width. Copy the notes back to the conversation. The
+[optional controls](skills/explain/feedback.md) use no server or storage.
+Check the item and version with `node skills/explain/feedback.mjs ../review.html`.
+
 For custom layouts, [`page.mjs`](skills/explain/page.md) wraps markup you wrote and
 reviewed. Preview only trusted, self-authored pages. `preview.mjs` supplies a fresh
 profile. The host must block network access and provide sandboxed Chromium at
 `$CHROME_BIN`. Otherwise report the preview as unchecked. A preview captures the
 phone, desktop and PDF in parallel with a geometry check. Inspect the final
 images and print pages for legibility, overlap and correctness.
+Run `node skills/explain/preview.mjs --verify ../review.html ../shots` on
+the delivered copy and preview folder to detect stale captures. The recorded
+hashes cover the self-contained page, both images and the PDF.
 
 **Tower uses fixed global helper paths** even with a project install. The client
 selects the guides separately.
@@ -142,8 +159,10 @@ These independently maintained skills draw on [Kit Langton’s collection](https
 | [catch-up](https://skills.kitlangton.com/skills/catch-up/SKILL.md) | `chains` and `tower` lead with what changed and what’s pending. |
 | [decisions](https://skills.kitlangton.com/skills/decisions/SKILL.md) | `tower` recommends a choice and says what would change it. |
 | [first-principles](https://skills.kitlangton.com/skills/first-principles/SKILL.md) | `diagnose` locates the rule behind a reported limit. |
-| [pr-brief](https://skills.kitlangton.com/skills/pr-brief/SKILL.md) | `explain` checks commit scope and separates evidence from risk. |
-| [api-design](https://skills.kitlangton.com/skills/api-design/SKILL.md) | `validation-review` traces callers and tries to disprove each finding. |
+| [pr-brief](https://skills.kitlangton.com/skills/pr-brief/SKILL.md) | One user-visible choice, its scope and evidence on a private page or inline. Tower pairs the neutral walkthrough with a separate design check. |
+| [api-design](https://skills.kitlangton.com/skills/api-design/SKILL.md) | `explain` starts with actual calls. `validation-review` compares the intended cost and benefit before testing the failure path. |
+| [Docket](https://github.com/kitlangton/docket/blob/14dd18fb806b70f74c9c78b260d9c277a7398138/skill/SKILL.md) | Order dependent reviews and keep the owner's decision keyed to the exact revision in `chains`. No automatic merge or posting. |
+| [Behold](https://github.com/kitlangton/behold/blob/78e43e47f995b19c306a03b888905f2a7a825e63/server/agent-guide.ts) | Optional figure notes on a versioned offline page. The reader chooses what to share. |
 | [simplify](https://skills.kitlangton.com/skills/simplify/SKILL.md) | `validation-review` skips churn and favors fewer concepts without shifting work to callers. A review can find nothing actionable. |
 | [swarm](https://skills.kitlangton.com/skills/swarm/SKILL.md) | `hc-flow` and `tower` read full reports and verify key claims. |
 | [effect](https://skills.kitlangton.com/skills/effect/SKILL.md) | We borrow only the reference layout. Short entries link to task-specific guides. No Effect requirements apply. |
@@ -151,7 +170,7 @@ These independently maintained skills draw on [Kit Langton’s collection](https
 Workers run in visible hc terminals.
 Reviews retain file and line references. Posting comments requires separate approval.
 
-Reviewed 2026-12-14. All eight `SKILL.md` files matched the SHA-256 digests in
+Reviewed 2026-12-14. The eight site `SKILL.md` files matched the SHA-256 digests in
 [`skills.json`](https://skills.kitlangton.com/.well-known/skills.json).
 The index’s SHA-256 was `1d433b2087d6a2e60ebe36098717fc62548d32c406c3f513c6740c2311ad406a`.
 

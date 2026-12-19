@@ -23,8 +23,10 @@ For a full feature review that needs a page, split when permitted. Skip the page
 decisions, rechecks and small changes unless asked. Respect worker limits.
 
 For local committed changes, run from a lead workspace folder containing both the checkout
-and the task papers. Workers start in the lead’s project folder. Share a neutral case with
-starting values, event order and timing.
+and the task papers. Workers start in the lead’s project folder. Share a neutral
+case with starting values, event order and timing. Prefer an input that works
+under both policies so the benefit and cost are visible. For a return visit
+recover the [previous decision](../validation-review/revisit.md) first.
 
 ```sh
 node ~/.agents/skills/tower/tower.mjs review main papers/review-7 \
@@ -44,7 +46,9 @@ node ~/.agents/skills/tower/tower.mjs review main papers/review-7 \
 - Review owns the design check, evidence, verdict and drafts. Verify and share a
   [provisional blocker](SKILL.md#early-finding) when allowed. Continue to both final
   reports if delegated. Read each role's `answer.md`, reconcile the example and citations,
-  and correct conflicts. Save a combined review in `page/review.md` with one relative link
+  and correct conflicts. Check the delivered HTML against the artist's preview
+  with `preview.mjs --verify` when available. Any edits require fresh captures and
+  inspection. Save a combined review in `page/review.md` with one relative link
   to `walkthrough.html`. If unavailable, give a labelled inline flow. Honor single-response requests.
 
 ### Review defaults

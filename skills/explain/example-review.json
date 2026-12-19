@@ -1,10 +1,11 @@
 {
   "mode": "review",
+  "feedback": "library-returns",
   "title": "Returning copy 17 makes hold 4 ready immediately",
   "kind": "Review",
   "subject": "library-desk #000",
   "stamp": "commit abc1234",
-  "lead": "The desk used to reserve returns overnight. Now it holds the copy for the waiting reader as soon as it is scanned.",
+  "lead": "The desk checks the queue on every return so a waiting reader can collect the same day. The old overnight batch kept each return cheaper.",
   "case": "copy 17 of one title, returned at 10:05 with one reader waiting",
   "flow": [
     { "event": "Desk scans copy 17", "gives": "copy id" },
