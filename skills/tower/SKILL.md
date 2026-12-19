@@ -28,6 +28,10 @@ no permissions.
   A reviewer paired with a visual worker skips `explain`, even for a mixed request.
 - Explain code, walk through a feature or draw a diagram → `explain`. A separately
   assigned walkthrough uses only this guide.
+- Design or materially change a caller contract or write policy → the contract
+  guide in `explain`. Calling an existing API alone needs no design pass.
+- Revisit a PR or marked figure → retrieve the relevant decision in authorized
+  task memory with `chains`. Pass the record to the assigned worker when needed.
 - Investigate a symptom or inspect a large log → `diagnose` (local `peek.mjs`). Resume or leave a handoff → `chains`.
 - Real peers or persistent jobs → `hc`. Datadog queries only → optional `datadog-pup`.
 

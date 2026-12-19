@@ -11,8 +11,9 @@ const catalog = {
   tower: ["lead.md", "eye.md", "tower.mjs", "workers.mjs", "capacity.mjs", "observed.mjs", "workers.md"],
   diagnose: ["recipes.md", "peek.mjs"],
   explain: ["orient.md", "visual.md", "visual.mjs", "example.json", "example-review.json",
-    "example-full.json", "page.md", "page.mjs", "templates/page.html", "preview.mjs"],
-  "validation-review": ["validation.md", "check.mjs"],
+    "example-full.json", "page.md", "page.mjs", "templates/page.html", "preview.mjs",
+    "feedback.mjs", "feedback.md", "contract.md"],
+  "validation-review": ["validation.md", "check.mjs", "revisit.md"],
   "datadog-pup": [],
 }
 const retired = ["codebase-orientation", "concept-diagrams"]

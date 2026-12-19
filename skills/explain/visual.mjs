@@ -121,7 +121,7 @@ function amounts(raw, review) {
     if (key[kind] === undefined) problems.push(`amounts.key.${kind}: missing, the bars use it`)
     return `<span>${swatch[kind] ?? ""}${t(key[kind] ?? "")}</span>`
   })
-  return `<figure class="measure"${review ? " data-review" : ""} role="img" aria-label="${esc(a.alt ?? "")}">\n <div class="plot">\n${drop}${bars.join("\n")}\n` +
+  return `<figure class="measure"${review ? " data-review" : ""} role="img" data-figure="amounts" aria-label="${esc(a.alt ?? "")}">\n <div class="plot">\n${drop}${bars.join("\n")}\n` +
     ` <div class="scale" style="position:relative" aria-hidden="true">${scale.join("")}</div>\n </div>\n` +
     ` <figcaption class="key">${keys.join("")}</figcaption>\n</figure>`
 }
@@ -135,7 +135,7 @@ function choice(raw, i) {
   })
   if (list(c.ways).filter((way) => way?.taken === true).length !== 1) problems.push(`${at}.ways: put "taken": true on exactly one way, the one the case follows`)
   const asks = `<ol class="flow tall ask">\n <li><small>${t(c.at ?? "")}</small><strong>${t(c.asks ?? "")}${refs(c.src, at)}</strong></li>\n</ol>`
-  return `<section><h2>Where it chooses${c.note ? ` <span>${t(c.note)}</span>` : ""}</h2>\n${asks}\n<ul class="ways">\n${ways.join("\n")}\n</ul>\n</section>`
+  return `<section data-figure="choice-${i + 1}"><h2>Where it chooses${c.note ? ` <span>${t(c.note)}</span>` : ""}</h2>\n${asks}\n<ul class="ways">\n${ways.join("\n")}\n</ul>\n</section>`
 }
 
 // The roles keep it a table for a screen reader when the phone layout turns its rows into blocks.
@@ -152,13 +152,14 @@ function state(raw) {
     const cells = list(row.cells).map((cell, j) => `<td role="cell" data-label="${t(list(s.columns)[j] ?? "")}"${changed.includes(j + 1) ? ' class="now"' : ""}>${t(cell)}</td>`)
     return ` <tr role="row"><th role="rowheader">${t(row.when ?? "")}${refs(row.src, `state.rows[${i}]`)}</th>${cells.join("")}</tr>`
   })
-  return `<section><h2>State <span>${t(s.note ?? "orange: changed at that moment")}</span></h2>\n<div class="wide"><table class="states stack" role="table">\n <thead role="rowgroup"><tr role="row"><td role="cell"></td>${head}</tr></thead>\n <tbody role="rowgroup">\n${rows.join("\n")}\n </tbody>\n</table></div>\n</section>`
+  return `<section data-figure="state"><h2>State <span>${t(s.note ?? "orange: changed at that moment")}</span></h2>\n<div class="wide"><table class="states stack" role="table">\n <thead role="rowgroup"><tr role="row"><td role="cell"></td>${head}</tr></thead>\n <tbody role="rowgroup">\n${rows.join("\n")}\n </tbody>\n</table></div>\n</section>`
 }
 
 function build(spec) {
   const s = check(spec, "spec", {
     mode: "text:6", title: "text!:90", kind: "text!:30", subject: "text:60", stamp: "text:60", lead: "text!:200", case: "text!:90",
     amounts: "", flow: "list!:5", choices: "list:3", state: "", limits: "", folds: "list:3", sources: "list:12",
+    feedback: "text:80",
   })
   // A review can show measured changes. Keep the critique in the reply.
   if (s.mode !== undefined && s.mode !== "review") problems.push('spec.mode: "review", or leave it out')
@@ -176,7 +177,7 @@ function build(spec) {
   if (list(s.flow).length === 1) problems.push("flow: at least two steps")
   const how = flow(s.flow, "flow")
   const legend = [how.includes("data-mark") && "orange tab: what this change did to the step", sourceCount && "a boxed number opens its source, listed last"].filter(Boolean)
-  out.push(`<section><h2>How <span>${t(s.case ?? "")}</span></h2>\n${how}${legend.length ? `\n<div class="key">${legend.map((text) => `<span>${text}</span>`).join("")}</div>` : ""}\n</section>`)
+  out.push(`<section data-figure="flow"><h2>How <span>${t(s.case ?? "")}</span></h2>\n${how}${legend.length ? `\n<div class="key">${legend.map((text) => `<span>${text}</span>`).join("")}</div>` : ""}\n</section>`)
   list(s.choices).forEach((c, i) => out.push(choice(c, i)))
   if (s.state !== undefined) out.push(state(s.state))
   if (s.limits !== undefined) {
@@ -185,7 +186,7 @@ function build(spec) {
       const row = check(raw, `limits.rows[${i}]`, { label: "text!:16", text: "text!:240", weak: "flag", src: "" })
       return ` <li${row.weak ? ' class="weak"' : ""}><b>${t(row.label ?? "")}</b><span class="t">${t(row.text ?? "")}${refs(row.src, `limits.rows[${i}]`)}</span></li>`
     })
-    out.push(`<section><h2>Limits <span>${t(l.how ?? "")}</span></h2>\n<ul class="rows">\n${rows.join("\n")}\n</ul>\n</section>`)
+    out.push(`<section data-figure="limits"><h2>Limits <span>${t(l.how ?? "")}</span></h2>\n<ul class="rows">\n${rows.join("\n")}\n</ul>\n</section>`)
   }
   const folds = list(s.folds).map((raw, i) => {
     const fold = check(raw, `folds[${i}]`, { title: "text!:30", note: "text:80", rows: "list!:12" })
@@ -205,7 +206,7 @@ function build(spec) {
     })
     folds.push(`<details><summary>Sources <span>${sourceCount}</span></summary>\n<ol class="rows">\n${rows.join("\n")}\n</ol></details>`)
   }
-  if (folds.length) out.push(`<section>\n${folds.join("\n")}\n</section>`)
+  if (folds.length) out.push(`<section data-figure="evidence">\n${folds.join("\n")}\n</section>`)
   return out.join("\n\n")
 }
 
@@ -218,7 +219,7 @@ let spec
 try { spec = JSON.parse(readFileSync(0, "utf8")) } catch (error) { fail(`the input is not JSON (${error.message.slice(0, 80)}); see example.json beside this script`, 2) }
 const body = build(spec)
 if (problems.length) fail([...problems, "nothing written"], 2)
-try { writePage(spec.title, body, out) } catch (error) { fail(error.message, 1) }
+try { writePage(spec.title, body, out, spec.feedback) } catch (error) { fail(error.message, 1) }
 console.log(out)
 if (shots) {
   if (!process.env.CHROME_BIN) fail("page written; not previewed: CHROME_BIN is not set, say the page was not checked", 3)

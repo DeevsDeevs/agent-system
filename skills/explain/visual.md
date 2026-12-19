@@ -29,6 +29,7 @@ Numbers in brackets are the most characters that fit; one more is refused. Every
 | --- | --- |
 | `title` (90), `lead` (200) | The answer, and one sentence the figure cannot show |
 | `kind` (30), `subject` (60), `stamp` (60) | The header line: what this is, of what, at which commit or date. Only `kind` is required |
+| `feedback` (80) | Stable document key for [private figure notes](feedback.md). Use on review copies that will be revised. Omit on static copies. |
 | `case` (90) | The one actual case every figure follows, with its real values |
 | `flow` | Two to five steps. A step is `event` (40), `result` (40), or `owner` (24) with `does` (40). Every step that has a step after it needs `gives` (24), what it hands on; the last has none. Optional `note` (60), `mark` (`new`, `changed`, `removed`), `src` |
 | `choices` | Up to three. Each: `at` (24, the owner), `asks` (60), optional `note` (60) and `src`, and two to four `ways`. A way is `when` (24, the condition) and `then`, one to three steps under the same rules as `flow`: with two steps, the first needs `gives`. `taken: true` on exactly one way, the one the case follows |
@@ -42,7 +43,8 @@ A value that does not fit is a sign to shorten the words: say `closed by a secon
 
 ## For a review
 
-Copy [example-review.json](example-review.json). With `"mode": "review"`, keep the flow,
+Copy [example-review.json](example-review.json). Replace its example feedback
+key for your project or omit it. With `"mode": "review"`, keep the flow,
 state and sources. The title names the change. The reply carries the critique,
 verdict and drafts. Leave out `limits` and `folds`.
 
@@ -71,6 +73,9 @@ Add a new folder as a second argument and the same command also writes `390.png`
 node "$SKILL/visual.mjs" "/private/dir/new.html" "/private/dir/new-preview" < "/private/dir/spec.json"
 ```
 
-The conditions for a preview and what to look for are in [page.md](page.md#look-before-handing-over). Without `$CHROME_BIN` the page is still written; say it was not checked.
+Check the [preview conditions](page.md#look-before-handing-over). On success
+`preview.json` binds the captures to the exact self-contained page. Run
+`node "$SKILL/preview.mjs" --verify new.html new-preview` on the delivered
+copy. Without `$CHROME_BIN` the page is still written. Say it was unchecked.
 
 When the case needs something these fields cannot show, write the page by hand: [page.md](page.md).

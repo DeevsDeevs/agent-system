@@ -539,14 +539,14 @@ function reviewPlan(args) {
     return { role, folder, prompt, info, spec: workerSpec(target, prompt, { command: agent, info }, env) };
   };
   const jobs = [job("page", pageChoice,
-    "Only the visual walkthrough. Use explain. Draw the shared example through state and owners. Save walkthrough.html in your folder with source citations. No verdict. " +
+    "Only the visual walkthrough. Use explain. Draw the shared example through state and owners. Show the prior behavior on that input and the intended change. Save walkthrough.html in your folder with source citations. No verdict. " +
       (browser ? "Use only the supplied offline CHROME_BIN for this page and inspect the final captures." : "Skip browser execution and mark the page unpreviewed.") +
-      " Hand back just its path, checks and material gaps.", browser ? { CHROME_BIN: browser } : {})];
+      " Hand back just its path, final preview folder if any, checks and material gaps.", browser ? { CHROME_BIN: browser } : {})];
   if (values["review-agent"] || values["with-reviewer"] || options?.pairedReviews) {
     const reviewer = assignment(values["review-agent"], "review", options);
     if (options?.pairedReviews && !reviewer.command) fail("Paired reviews need an explicit reviewer in this scope.", 2);
     jobs.push(job("review", reviewer,
-    "Own the written review only. Use validation-review. A parallel worker draws the walkthrough. Send one verified blocker early if found, then finish the review. Explain the intended change, then check design risks and give evidence, verdict, gaps and private drafts. Respect requests for one final reply. Leave the timeline on the page."));
+    "Own the written review only. Use validation-review. A parallel worker draws the walkthrough. Send one verified blocker early if found, then finish the review. Show the gain and accepted cost on the same successful input before and after if possible. Separately check failure paths and give evidence, verdict, gaps and private drafts. Respect requests for one final reply. Leave the timeline on the page."));
   }
   // Show intent without recording the command, credentials or other arguments.
   const page = {

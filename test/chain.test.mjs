@@ -7,9 +7,11 @@ import { join } from "node:path";
 import test from "node:test";
 
 const CHAIN = new URL("../skills/chains/chain.mjs", import.meta.url).pathname;
+// TMPDIR can be inside a workspace. Stop fixture lookups before its .chains.
+const fixtureEnv = { ...process.env, HOME: realpathSync(tmpdir()) };
 
 function run(cwd, args, input) {
-  return execFileSync("node", [CHAIN, ...args, "--json"], { cwd, input, encoding: "utf8" });
+  return execFileSync("node", [CHAIN, ...args, "--json"], { cwd, env: fixtureEnv, input, encoding: "utf8" });
 }
 const json = (cwd, args, input) => JSON.parse(run(cwd, args, input));
 
@@ -116,7 +118,7 @@ test("remind: once per session, only after --after minutes with no link saved", 
 test("links are ordered by created, not by the writer's local time in their names", () => {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "chains-tz-")));
   mkdirSync(join(repo, ".git"));
-  const save = (tz, input) => JSON.parse(execFileSync("node", [CHAIN, "save", "w", "--json"], { cwd: repo, input, env: { ...process.env, TZ: tz }, encoding: "utf8" }));
+  const save = (tz, input) => JSON.parse(execFileSync("node", [CHAIN, "save", "w", "--json"], { cwd: repo, input, env: { ...fixtureEnv, TZ: tz }, encoding: "utf8" }));
   const east = save("Asia/Tokyo", "# East\n");
   const west = save("America/Los_Angeles", "# West\n");
   assert.ok(west.file < east.file, "the newer link's name sorts first");

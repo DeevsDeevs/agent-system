@@ -1,6 +1,6 @@
 ---
 name: validation-review
-description: "Read this guide before evaluating a PR, feature, branch or diff, including 'safe to merge?' and second looks. Use it for code review, rechecking fixes, drafting comments or replies, assessing feedback, validation and ship decisions."
+description: "Evaluate a PR, feature, branch, diff or review queue. Use for code review, second pushes, rechecking fixes, drafting comments or replies, assessing feedback, validation and ship decisions such as 'safe to merge?'."
 ---
 
 # Validation review
@@ -31,6 +31,13 @@ supports the claim in that exact revision. Omit unverified line numbers.
 
 ## A feature review
 
+**Teach the choice first.** On a material change show one ordinary caller
+that succeeds both ways. Compare the old and new results on that same input,
+what the user gains and the cost the author accepts. Cite the rationale or
+mark it inferred. A new success, a regression or a fix cost alone misses the
+tradeoff. If no comparable case exists, say so. Use the relevant
+[contract questions](../explain/contract.md) for a deeper boundary review.
+
 **Start together.** For a material or cross-layer feature, use authorized parallel work
 when it saves time. [Tower leads](../tower/lead.md#feature-reviews) use `tower review` for
 local commits. Start the private walkthrough while reviewing. Share the revision, starting
@@ -53,12 +60,12 @@ verdict only after **Design check**. Here is a complete fictional example.
 ```md
 ## Brush opacity
 
-Brush strokes used to be fully opaque. To request half opacity, the new slider
-saves 50 in the brush settings (`slider.ts:18`). [Follow one stroke to the canvas](stroke.html)
+Brushes used to save fractions. For the same opaque stroke the slider now
+saves 100 instead of 1 (`slider.ts:18`). That matches the printed scale
+but drops sub-percent settings. [Follow one stroke to the canvas](stroke.html)
 
-**Design check.** The canvas expects a fraction. At `paint.ts:31`, `Math.min(1, 50)`
-gives 1, so the stroke stays opaque. Converting here costs a division per stroke
-but keeps the saved format unchanged.
+**Design check.** The canvas still expects a fraction. For a half-opacity stroke,
+`Math.min(1, 50)` gives 1 at `paint.ts:31`. The stroke stays opaque.
 
 **Hold for the conversion.** I reviewed `main..opacity` by inspection. Rendering is untested.
 
@@ -83,9 +90,9 @@ trace the page already shows.
 
 ## Narrower requests take precedence
 
-- **Recheck.** Compare the last reviewed revision with head and revisit callers.
-  Default to a line per issue with ID, status (fixed, partial, open, refuted or unchecked)
-  and decisive `file:line` evidence. Flag new regressions. Add drafts only if asked.
+- **Recheck or queue.** [Recover prior decisions](revisit.md) for the right
+  item before comparing revisions. Give one status and evidence per issue,
+  flag new regressions and draft follow-ups only when asked.
 - **Draft only.** Check the premise and return just the requested wording.
 - **Incoming feedback.** Verify each claim. Draft a proposal, clarification or reasoned disagreement
   per open thread.
@@ -102,8 +109,8 @@ Stop there. Skip headings, inventories and next steps. Expand for a real risk wi
 Pin the supplied diff or base and head. Isolate unrelated commits. Read intent, discussion,
 callers and tests. Check fixture assumptions against host behavior. Skip duplicate and resolved points.
 
-In **Design check**, challenge a boundary invariant with a counterexample or guard, consequence
-and tradeoff. Can copies diverge from authoritative state mid-update? Consider relevant callers,
+In **Design check**, separately challenge the design with a counterexample or guard and consequence.
+Can copies diverge from authoritative state mid-update? Consider relevant callers,
 schema constraints, transactions, replay, lifetime, migration, scale, late responses or offline recovery.
 
 Try to refute claims against guards, tests and intent. Distinguish new, newly exposed and
@@ -111,8 +118,7 @@ pre-existing behavior. Separate conditional risks from reproduced failures. A co
 that proves a defect is the finding. Give proof once with revision, file:line, trigger and each
 consequence. Order by impact. State checks run and material gaps. Zero findings is valid.
 
-For broad reviews, save revision, issue IDs, evidence, decisions and open checks in existing private
-task memory only when authorized.
+For recurring reviews, [carry the decision forward](revisit.md) in authorized private task memory.
 
 ## Drafts
 

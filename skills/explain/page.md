@@ -11,7 +11,11 @@ SKILL=/absolute/path/to/skills/explain
 node "$SKILL/page.mjs" "Resuming saves 10 MB on this upload" "/private/dir/new.html" < "/private/dir/body.html"
 ```
 
-It takes exactly a one-line title and a new `.html` path. The title shows in the process list: keep it free of anything sensitive. A rule the stylesheet lacks goes in a short `<style>` at the top of the body. No script of your own, nothing from the network. Aim for one to one and a half screens; folded material prints in full.
+Give a one-line title, a new `.html` path and optionally
+[`--feedback item`](feedback.md) for private figure notes. The title shows
+in the process list. Keep it free of sensitive information. Put extra CSS at
+the top of the body. No custom scripts or network resources. Aim for one to
+one and a half screens. Folded material prints in full.
 
 | Block | Shows |
 | --- | --- |
@@ -35,7 +39,14 @@ It takes exactly a one-line title and a new `.html` path. The title shows in the
 
 ```sh
 node "$SKILL/preview.mjs" "$CHROME_BIN" "/private/dir/new.html" "/private/dir/new-preview"
+node "$SKILL/preview.mjs" --verify "/private/dir/new.html" "/private/dir/new-preview"
 ```
+
+Use self-contained HTML. All captures use a private snapshot. On success
+`preview.json` records hashes. The second command compares the actual delivery
+and all three captures without launching a browser. It detects stale copies.
+It cannot establish authorship, external asset contents or visual correctness.
+After a change, regenerate into a new directory and inspect the new files.
 
 `preview.mjs` writes `390.png`, `1280.png` and `print.pdf` to a new folder: look at them. `$CHROME_BIN` is an absolute path to a Chromium or wrapper that the host set and trusts. The preview is allowed only with the network denied by the host, the browser's sandbox on and a fresh profile; the script supplies the profile, the host the rest. Never write a new checker for a routine preview and never loosen the sandbox. Without `$CHROME_BIN`, another browser is acceptable only under the same three conditions; otherwise say the page was not checked. Captures are 1800 and 1200 pixels high, so a taller page is cut off, and a still frame proves nothing about motion.
 
