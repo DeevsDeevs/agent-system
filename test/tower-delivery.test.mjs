@@ -39,6 +39,54 @@ function world(t, terms = [lead(), worker()]) {
   return { run, read, save, dir, config };
 }
 
+test("pending guide refresh is a separate note, never a new message or an answer to a question", t => {
+  const pending = { "tower.guides": "pending:123456abcdef" };
+  const leadNow = lead();
+  Object.assign(leadNow.labels, pending);
+  const { run, read, save } = world(t, [eye(), leadNow]);
+  const words = "Check the changed line.";
+  const send = () => run("t1", ["send", "x2", "t2", words]);
+  const first = send();
+  assert.equal(first.sends.length, 1);
+  assert.ok(first.sends[0].at(-1).startsWith(words + "\n\n[Tower receipt."));
+  assert.match(first.sends[0].at(-1), /tower\.mjs sync/);
+  assert.match(run("t1", ["tasks", "--area", "home"]).out, /guides pending/);
+  const rows = read();
+  rows[1].labels["task.ask"] = "Keep this decision?";
+  save(rows);
+  assert.deepEqual(send().sends, []);
+  const refresh = run("t2", ["sync"]);
+  assert.equal(refresh.code, 0, refresh.err);
+  assert.match(refresh.out, /# Lead\n/);
+  assert.doesNotMatch(refresh.out, /# Eye\n/);
+  assert.deepEqual(refresh.sends, []);
+  assert.equal(read()[1].labels["task.ask"], "Keep this decision?");
+  assert.match(read()[1].labels["tower.guides"], /^served:[a-f0-9]{12}$/);
+  assert.ok(!run("t2", ["sync"]).calls.some(c => c[0] === "label"));
+  const again = read();
+  delete again[1].labels["task.ask"];
+  save(again);
+  assert.doesNotMatch(send().sends[0].at(-1), /tower\.mjs sync/);
+  assert.match(run("t1", ["sync"]).out, /# Eye\n/);
+  assert.doesNotMatch(run("t1", ["tasks", "--area", "home"]).err, /guide updated/i);
+});
+
+test("sync is local and role-specific, never writes on failure or a changed role", t => {
+  const { run, save } = world(t);
+  const w = run("t3", ["sync"]);
+  assert.match(w.out, /# Worker\n/);
+  assert.doesNotMatch(w.out, /^# (Lead|Eye)$/m);
+  assert.notEqual(run("t2", ["sync", "t3"]).code, 0);
+  assert.notEqual(run("t2", ["sync"], { FAKE_LABEL_FAIL: "1" }).code, 0);
+  for (const x of [{ state: "finished" }, { status: null }, { labels: { "task.was": "lead" } },
+    { statuses: [state("working"), null] }]) {
+    save([{ ...lead(), ...x }]);
+    const r = run("t2", ["sync"]);
+    assert.notEqual(r.code, 0);
+    assert.ok(!r.calls.some(c => c[0] === "label"));
+  }
+});
+
 test("Eye message, explicit ack and file report keep separate evidence without copying text into labels", t => {
   const { run, read, dir } = world(t, [eye(), lead(), worker()]);
   const text = "--first\nThe reader's exact words.";

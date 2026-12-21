@@ -10,8 +10,10 @@ import { parseArgs } from "node:util";
 import { preferences, policy, lookup, manage } from "./workers.mjs";
 import { countStart, setCap } from "./capacity.mjs";
 import { observedModel, validModel } from "./observed.mjs";
+import { guideRole, guides, needsGuides, pending, reminder } from "./refresh.mjs";
 
 const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
+  sync                    show the current guides for this role and record the version supplied
   ask "<sentence>"        ask the person (task.ask); ask --clear takes it back
   title "<Name>"          name your task once (never over a name from the person or the Eye)
   workers [--on <machine>] [--refresh] [--json]
@@ -86,15 +88,37 @@ const numberOf = (address) => {
 };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
+let refreshAfter;
 function me() {
   const address = process.env.HC_TERMINAL_ID;
   if (!address) fail("not in an hc terminal ($HC_TERMINAL_ID is not set)");
   const t = get(address) ?? fail(`hc get ${address} failed`);
+  if (cmd !== "sync" && guideRole(t)) refreshAfter = t;
   // The label first: a core restarted from another task's shell hands its env to every terminal.
   const task = t.labels?.["task.id"] || process.env.TOWER_TASK || null;
   return { address, t, labels: t.labels ?? {}, task };
 }
 const needTask = (m) => m.task || fail("you are not in a task (no task.id label)");
+
+async function sync(args) {
+  if (args.length || !/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(process.env.HC_TERMINAL_ID))
+    fail("Run tower sync without arguments inside your own Tower terminal.", 2);
+  const { address, t } = me();
+  const role = guideRole(t);
+  if (!role || t.address !== address || !incarnation(t)) fail("No current Tower role here.");
+  const { text, id } = guides();
+  const content = [text["SKILL.md"], text[role + ".md"]].filter(Boolean).join("\n");
+  await new Promise((resolve, reject) => process.stdout.write(
+    `Tower guides ${id} · ${role}\n${content}\n`, err => err ? reject(err) : resolve()));
+  // Supplied to the caller, not proof the agent understood or acted on it.
+  const now = get(address);
+  if (guideRole(now) !== role || now.address !== address || incarnation(now) !== incarnation(t) ||
+      now.pid !== t.pid || now.turn !== t.turn || now.labels["task.id"] !== t.labels["task.id"] ||
+      now.labels["tower.area"] !== t.labels["tower.area"] || now.labels["tower.guides"] !== t.labels["tower.guides"] ||
+      guides().id !== id) fail("Session or guides changed. Version not recorded.");
+  if (now.labels["tower.guides"] !== "served:" + id && hc(["label", address, "tower.guides=served:" + id]).code !== 0)
+    fail("Guides supplied. Could not confirm the label. Check before retrying.");
+}
 
 // Flags and the words left: --x value pairs, the rest in order.
 function parse(args, flags) {
@@ -320,7 +344,13 @@ function inheritedChoice() {
   try {
     const st = lstatSync(script);
     if (st.isFile() && st.uid === process.getuid() && st.size < 4096) {
-      const match = /^#!\/bin\/sh\nexec ((?:claude|codex|agy|pi)[ \w.-]+) "\$@"\n?$/.exec(readFileSync(script, "utf8"));
+      // Only strip the exact three-line guard written by the mod. Never run the script to inspect it.
+      let body = readFileSync(script, "utf8");
+      const guard = body.match(/^#!\/bin\/sh\n((?:[^\n]*\n){3})/)?.[1];
+      if (guard && createHash("sha256").update(guard).digest("hex") ===
+          "aeaf97937bc36113fc4a62ffcdb00a904e34d78401c0ee68fea2b4bf2d6aa719")
+        body = "#!/bin/sh\n" + body.slice("#!/bin/sh\n".length + guard.length);
+      const match = /^#!\/bin\/sh\nexec ((?:claude|codex|agy|pi)[ \w.-]+) "\$@"\n?$/.exec(body);
       id = requestedModel(match?.[1]);
     }
   } catch {}
@@ -1045,7 +1075,8 @@ function deliver(m, task, target, kind, message, saved = false, previous = false
     stop("Recipient changed or foreground agent unverifiable");
   }
   const guard = state === "done" ? [] : ["--if", state];
-  const body = message + `\n\n[Tower receipt. On reading run ${SELF} ack ${id}]`;
+  const refresh = !previous && pending(now) ? `\n[${reminder}]` : "";
+  const body = message + `\n\n[Tower receipt. On reading run ${SELF} ack ${id}]` + refresh;
   const sent = spawnSync("hc", ["send", ...guard, "--", address, body],
     { encoding: "utf8", timeout: 95000, killSignal: "SIGKILL" });
   if (sent.status !== 0) {
@@ -1314,11 +1345,9 @@ function tasks(args) {
     fail("Cannot verify this Eye's area. Check TOWER_AREA.");
   // Give an already-running Eye its updated routing instruction on its usual
   // read. No input to a kept terminal, restart, label writes or extra hc calls.
-  if (eye && self?.labels["tower.eye"] === "1" && self.created_ms > 0) {
-    const guide = statSync(new URL("./eye.md", import.meta.url), { throwIfNoEntry: false });
-    if (guide?.ctimeMs > self.created_ms)
-      console.error("Eye guide updated since launch. Read eye.md if stale. Route worker preferences to the launching lead.");
-  }
+  if (eye && self?.labels["tower.eye"] === "1" && needsGuides(self, guides()))
+    console.error("Eye guide updated. " + reminder);
+  else if (!eye && guideRole(self) && needsGuides(self, guides())) console.error(reminder);
   if (opts.peer) {
     if (!isCurrent(self, opts.task, "lead") || terminals.some(t => t !== self && isCurrent(t, opts.task, "lead")))
       fail("Only the current lead can include an incoming peer.");
@@ -1396,6 +1425,7 @@ function tasks(args) {
     }
     if (blocked.length) bits.push(`blocked: ${blocked.join(" ")}`);
     if (l["task.project"]) bits.push("project " + l["task.project"]);
+    if (live.length && pending(lead)) bits.push("guides pending");
     if (!area && l["task.area"]) bits.push("area " + l["task.area"]);
     if (events.length) {
       const pending = events.filter(e => e.pending);
@@ -1414,7 +1444,7 @@ function tasks(args) {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const run = { ask, title, workers: showWorkers, spawn: spawnWorker, review, wait, finding, send, ack, report, handover, relay, tasks }[cmd];
+const run = { sync, ask, title, workers: showWorkers, spawn: spawnWorker, review, wait, finding, send, ack, report, handover, relay, tasks }[cmd];
 if (!run) {
   console.log(USAGE);
   process.exit(cmd && cmd !== "help" ? 2 : 0);
@@ -1422,3 +1452,8 @@ if (!run) {
 try { await run(args); }
 catch (e) { fail(e.message, 2); }
 endChildren();
+// Keep failure diagnostics (including the receipt ID at column one) intact.
+if (refreshAfter) {
+  try { if (needsGuides(refreshAfter, guides())) console.error(reminder); }
+  catch { console.error("Could not check the installed Tower guides."); }
+}

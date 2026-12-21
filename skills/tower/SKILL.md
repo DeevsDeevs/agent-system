@@ -8,6 +8,9 @@ description: "Use for an assigned Herdr Tower role and its follow-ups. Cues incl
 Follow only your assigned role. Tower coordination overrides `hc` and `hc-flow`.
 For `tower` type `node ~/.agents/skills/tower/tower.mjs` in full (zsh won't split a command variable).
 Keep the whole folder on each machine. Shell-quote each message as one literal argument.
+On a guide update, run `tower sync` in your own terminal before coordinating.
+Use the supplied role guide and reopen the relevant specialty for this assignment.
+Keep decisions, open questions and work in progress. Never replay a launch or message.
 
 - **[Lead](lead.md)** — plan and delegate. Taking over or stepping down?
   Read [Handover](lead.md#handover) first. A former lead (`task.was=lead`) stays retired.
