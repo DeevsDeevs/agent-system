@@ -1,10 +1,10 @@
 // A world survives across commands so a sender's ledger can be checked against a recipient's.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 const cli = fileURLToPath(new URL("../skills/tower/tower.mjs", import.meta.url));
@@ -28,16 +28,42 @@ function world(t, terms = [lead(), worker()]) {
   chmodSync(join(dir, "hc"), 0o700);
   writeFileSync(config, JSON.stringify({ areas: [{ id: "home", default: true }, { id: "away", machines: ["box"] }] }));
   save(terms);
-  function run(as, args, extra) {
+  function run(as, args, extra, command = cli) {
     writeFileSync(log, "");
     const env = { PATH: dir + ":" + process.env.PATH, FAKE: dir, HC_TERMINAL_ID: as,
       TOWER_CONFIG: config, TOWER_AREA: as === "t1" ? "home" : "", ...extra };
-    const r = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env });
+    const r = spawnSync(process.execPath, [command, ...args], { encoding: "utf8", env });
     const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(s => JSON.parse(s));
     return { code: r.status, out: r.stdout, err: r.stderr, calls, sends: calls.filter(c => c[0] === "send") };
   }
   return { run, read, save, dir, config };
 }
+
+test("pending guide refresh is a separate note, never a new message or an answer to a question", t => {
+  const pending = { "tower.guides": "pending:123456abcdef" };
+  const leadNow = lead();
+  Object.assign(leadNow.labels, pending);
+  const { run, read, save } = world(t, [eye(), leadNow]);
+  const words = "Check the changed line.";
+  const send = () => run("t1", ["send", "x2", "t2", words]);
+  const first = send();
+  assert.equal(first.sends.length, 1);
+  assert.ok(first.sends[0].at(-1).startsWith(words + "\n\n[Tower receipt."));
+  assert.match(first.sends[0].at(-1), /tower\.mjs sync/);
+  assert.match(run("t1", ["tasks", "--area", "home"]).out, /guides pending/);
+  const rows = read();
+  rows[1].labels["task.ask"] = "Keep this decision?";
+  save(rows);
+  assert.deepEqual(send().sends, []);
+  const again = read();
+  again[1].labels["tower.guides"] = "served:123456abcdef";
+  delete again[1].labels["task.ask"];
+  save(again);
+  assert.doesNotMatch(send().sends[0].at(-1), /tower\.mjs sync/);
+  assert.doesNotMatch(run("t1", ["tasks", "--area", "home"]).out, /guides pending/);
+  assert.notEqual(run("t2", ["sync"]).code, 0);
+  assert.deepEqual(run("t2", ["sync"]).calls, []);
+});
 
 test("Eye message, explicit ack and file report keep separate evidence without copying text into labels", t => {
   const { run, read, dir } = world(t, [eye(), lead(), worker()]);
@@ -309,6 +335,25 @@ test("a sender replaced during the receipt write cannot continue addressing a wo
   const result = run("t2", ["send", "x2", "t3", "Do the check"]);
   assert.match(result.err, /Sender changed/);
   assert.deepEqual(result.sends, []);
+});
+
+test("linked or missing guides never hide an Eye roster", t => {
+  const owner = lead();
+  owner.labels["task.ask"] = "Review design?";
+  const { dir, run } = world(t, [eye(), owner]);
+  const folder = join(dir, "tower");
+  cpSync(dirname(cli), folder, { recursive: true });
+  const file = join(folder, "lead.md");
+  unlinkSync(file);
+  symlinkSync(join(dirname(cli), "lead.md"), file);
+  for (const linked of [true, false]) {
+    if (!linked) unlinkSync(file);
+    const result = run("t1", ["tasks", "--area", "home"], {}, join(folder, "tower.mjs"));
+    assert.equal(result.code, 0, result.err);
+    assert.match(result.out, /Review design\?/);
+    assert.match(result.err, linked ? /Eye guide updated/ : /Could not check/);
+    assert.deepEqual(result.calls, [["connect"]]);
+  }
 });
 
 test("an older Eye sees the new guide on its normal area read, with no writes or extra calls", t => {

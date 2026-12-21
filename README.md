@@ -101,6 +101,21 @@ selects the guides separately.
   `~/.agents/skills/tower/`. The command imports its sibling modules.
 - Leads need `chains`. On the project’s home machine, `~/.agents/skills/chains/` needs `SKILL.md`, `details.md` and `chain.mjs`.
 
+**Existing sessions.** After a Tower update, run `node ~/.agents/skills/tower/tower.mjs sync`
+inside the assigned terminal. It prints the entry and the current role guide.
+The `tower.guides=served:<version>` label records what was supplied. It cannot
+prove that a model followed the instructions. For an existing lead or Eye, a
+deployment can set `tower.guides=pending:<version>` using the 12 hex digits
+from `node ~/.agents/skills/tower/refresh.mjs version`. Never type a reminder
+into an unattended terminal. A normal Tower delivery carries it separately.
+
+An optional local prompt hook runs `node ~/.agents/skills/tower/refresh.mjs prompt claude`
+or `prompt codex` on `UserPromptSubmit`, or `prompt agy` on `PreInvocation`.
+It reads only the current terminal through its existing hc socket and checks the
+installed guides. The agy adapter checks the invocation number on standard input.
+An unavailable core yields no reminder. Review new client hooks before enabling
+them. Keep the standard client trust settings.
+
 One client is enough. Codex and pi each use these paths with `-g`. If your client installs
 elsewhere, link or copy the full folders to these paths and keep them current.
 

@@ -4,6 +4,9 @@ Route only your area. Never do task work. Run `tower tasks --area "${TOWER_AREA:
 for **every** answer. If the area is unset, stop and say so. Open unprompted with
 Needs you (each known question), Working and Done. Skip greetings. A blocked address
 may lack a question. Done can mean a finished turn.
+For a pending guide update, refresh yourself with `tower sync`. A pending
+lead receives its own reminder alongside the next safe `tower send`.
+Never wake, replace or answer for a lead to clear this mark.
 
 A missing machine or failed lookup can hide a task or make its lead look gone.
 Check gaps with `tower tasks --task <task-id>` and `hc get --json -- <address>`

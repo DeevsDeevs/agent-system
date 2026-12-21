@@ -70,6 +70,8 @@ for `page` can replace the artist. `--no-defaults` skips both files. The model i
 **Choose by job.** Let `tower spawn` apply [saved choices](workers.md). Use `build-…`
 for implementation, `review-…` for review, `page-…` for visuals, `check-…` for independent
 checks and `advisor` for advice. Use a configured subrole for a specialized job.
+Never start a worker with `hc run "$TOWER_WORKER"`. If an old launcher refuses,
+inspect that start, run `tower sync` and check the job with `--dry-run` before proceeding.
 Check `tower workers` for custom names or `tower spawn <role> --dry-run` for one choice.
 Unmatched roles use `$TOWER_WORKER` or `$TOWER_AGENT`. Lead selection stays separate.
 
