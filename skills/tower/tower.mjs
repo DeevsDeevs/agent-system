@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { preferences, policy, lookup, manage } from "./workers.mjs";
 import { countStart, setCap } from "./capacity.mjs";
 import { observedModel, validModel } from "./observed.mjs";
-import { guideRole, guides, needsGuides, pending, reminder } from "./refresh.mjs";
+import { guideRole, guides, needsGuides, pending, reminder, sync } from "./refresh.mjs";
 
 const USAGE = `node ~/.agents/skills/tower/tower.mjs <command>
   sync                    show the current guides for this role and record the version supplied
@@ -93,31 +93,16 @@ function me() {
   const address = process.env.HC_TERMINAL_ID;
   if (!address) fail("not in an hc terminal ($HC_TERMINAL_ID is not set)");
   const t = get(address) ?? fail(`hc get ${address} failed`);
-  if (cmd !== "sync" && guideRole(t)) refreshAfter = t;
+  if (guideRole(t)) refreshAfter = t;
   // The label first: a core restarted from another task's shell hands its env to every terminal.
   const task = t.labels?.["task.id"] || process.env.TOWER_TASK || null;
   return { address, t, labels: t.labels ?? {}, task };
 }
 const needTask = (m) => m.task || fail("you are not in a task (no task.id label)");
 
-async function sync(args) {
-  if (args.length || !/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(process.env.HC_TERMINAL_ID))
-    fail("Run tower sync without arguments inside your own Tower terminal.", 2);
-  const { address, t } = me();
-  const role = guideRole(t);
-  if (!role || t.address !== address || !incarnation(t)) fail("No current Tower role here.");
-  const { text, id } = guides();
-  const content = [text["SKILL.md"], text[role + ".md"]].filter(Boolean).join("\n");
-  await new Promise((resolve, reject) => process.stdout.write(
-    `Tower guides ${id} · ${role}\n${content}\n`, err => err ? reject(err) : resolve()));
-  // Supplied to the caller, not proof the agent understood or acted on it.
-  const now = get(address);
-  if (guideRole(now) !== role || now.address !== address || incarnation(now) !== incarnation(t) ||
-      now.pid !== t.pid || now.turn !== t.turn || now.labels["task.id"] !== t.labels["task.id"] ||
-      now.labels["tower.area"] !== t.labels["tower.area"] || now.labels["tower.guides"] !== t.labels["tower.guides"] ||
-      guides().id !== id) fail("Session or guides changed. Version not recorded.");
-  if (now.labels["tower.guides"] !== "served:" + id && hc(["label", address, "tower.guides=served:" + id]).code !== 0)
-    fail("Guides supplied. Could not confirm the label. Check before retrying.");
+function guideNotice(t, prefix = "") {
+  try { if (needsGuides(t, guides())) console.error(prefix + reminder); }
+  catch { console.error("Could not check the installed Tower guides."); }
 }
 
 // Flags and the words left: --x value pairs, the rest in order.
@@ -1345,9 +1330,8 @@ function tasks(args) {
     fail("Cannot verify this Eye's area. Check TOWER_AREA.");
   // Give an already-running Eye its updated routing instruction on its usual
   // read. No input to a kept terminal, restart, label writes or extra hc calls.
-  if (eye && self?.labels["tower.eye"] === "1" && needsGuides(self, guides()))
-    console.error("Eye guide updated. " + reminder);
-  else if (!eye && guideRole(self) && needsGuides(self, guides())) console.error(reminder);
+  if (eye && self?.labels["tower.eye"] === "1") guideNotice(self, "Eye guide updated. ");
+  else if (!eye && guideRole(self)) guideNotice(self);
   if (opts.peer) {
     if (!isCurrent(self, opts.task, "lead") || terminals.some(t => t !== self && isCurrent(t, opts.task, "lead")))
       fail("Only the current lead can include an incoming peer.");
@@ -1453,7 +1437,4 @@ try { await run(args); }
 catch (e) { fail(e.message, 2); }
 endChildren();
 // Keep failure diagnostics (including the receipt ID at column one) intact.
-if (refreshAfter) {
-  try { if (needsGuides(refreshAfter, guides())) console.error(reminder); }
-  catch { console.error("Could not check the installed Tower guides."); }
-}
+if (refreshAfter) guideNotice(refreshAfter);
